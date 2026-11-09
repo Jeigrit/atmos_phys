@@ -212,6 +212,7 @@ contains
         allocate ( cp%qi    (1:kd)); cp%qi    =0.;
         allocate ( cp%qa    (1:kd)); cp%qa    =0.;
         allocate ( cp%qn    (1:kd)); cp%qn    =0.;
+        !allocate ( cp%qn_diag(1:kd));cp%qn_diag =0.; !XL, this qn_diag need to be intialized as sd%qn_diag
         allocate ( cp%p     (1:kd)); cp%p     =0.;
         allocate ( cp%ps    (0:kd)); cp%ps    =0.;
         allocate ( cp%z     (1:kd)); cp%z     =0.;
@@ -239,8 +240,8 @@ contains
             cp%rei, cp%fer, cp%fdr, cp%dp, cp%thc, cp%qct, cp%u, &
             cp%v, cp%p, cp%ps, cp%ufrc, cp%thvbot, cp%thvtop, &
             cp%fdrsat, cp%peff, cp%qnu, cp%ql, cp%qi, cp%qa, cp%qn, &
-            cp%single_act, cp%single_act_debug, cp%single_act_diag, & !XL
             cp%qnu_debug, cp%qnu_diag, cp%qn_act_pop, cp%qn_act_pop_diag, cp%qn_act_pop_mass, cp%qn_act_pop_mass_diag, & !XL, qn_act
+            cp%single_act, cp%single_act_diag, cp%single_act_debug, & !XL, ccn only
             cp%pptn, cp%z, cp%zs, cp%hl, cp%hlu, cp%clu, cp%ciu, &
             cp%buo, cp%buog, cp%dbuodp, cp%t, cp%rhu, cp%crate, cp%prate, cp%tr, cp%tru, &
             cp%tru_dwet)
@@ -258,6 +259,7 @@ contains
         cp%single_act = 0.; cp%single_act_debug = 0.; cp%single_act_diag = 0.;
         cp%qn_act_pop = 0.;!XL, qn_act 
         cp%qn_act_pop_diag =0.; cp%qn_act_pop_mass =0.; cp%qn_act_pop_mass_diag = 0.;!XL, qn_act
+        cp%single_act = 0.; cp%single_act_diag = 0.; cp%single_act_debug = 0.; !XL, ccn only debug
         cp%ppti  =0.;    cp%wu    =0.;    cp%umf   =0.;    cp%emf   =0.;
         cp%thvu  =0.;    cp%rei   =0.;    cp%fer   =0.;    cp%fdr   =0.;
         cp%dp    =0.;    cp%thc   =0.;    cp%qct   =0.;    cp%u     =0.;
@@ -510,7 +512,8 @@ contains
         real    :: scaleh1, plev
         real    :: qct_env_k, hl_env_k
         real    :: t_mid, tv_mid, air_density, total_condensate,   &
-            total_rain, total_snow, delta_tracer, delta_qn, wrel2, gamma
+            total_rain, total_snow, delta_tracer, delta_qn, wrel2, gamma, &
+            qn_survival !XL2, use this factor records the fraction of cloud droplets retained after precipitation microphysics
         real    :: cflim, plnb_tmp, plfc_tmp, ptmp, rkm1, emass, wlev, tlev
         real    :: qn_act, b700
         real    :: qn_act_diag, qn_act_debug !XL
@@ -621,13 +624,14 @@ contains
         drop_pop_mass_diag = 0.
         drop_debug = 0.
         drop = 0.
-        if (SUM(totalmass(:)) /= 0.0 .and. cpn%use_online_aerosol) then
+        if (SUM(totalmass(:)) >  0.0 .and. cpn%use_online_aerosol) then
             wrel2 = wrel*cpn%wrel_min
             !XL
             !call aer_ccn_act_k(thj*exn_k(prel,Uw_p), prel, wrel2, totalmass, &
             !                   tym, drop, ier, ermesg)
             !debug version: only use sulf mass as input to yim's code
             !call aer_ccn_act_k( thj*exn_k(prel,Uw_p), prel, wrel2, totalmass_debug, tym, drop_debug, ier, ermesg)
+            !yim's totalmass unit is g/cm3 
             call aer_ccn_act_k( thj*exn_k(prel,Uw_p), prel, wrel2, totalmass, tym, drop, ier, ermesg, &
                 tpop, tspcs, drop_diag,  &
                 drop_pop, drop_pop_mass, &
@@ -664,7 +668,9 @@ contains
             cp%qnu(krel-1) = qn_act + cp%qn(krel-1)
             !XL
             cp%qnu_debug(krel-1) = qn_act_debug + cp%qn(krel-1)
-            cp%qnu_diag(krel-1) = qn_act_diag + cp%qn(krel-1)
+            !note: previously i thought qnu_diag =  qn_act_diag + cp%qn_diag, however, cp%qn <= sd%qn <= qntmp <= qtr 
+            !the qtr is from cloud part for cloud properties, hence i am not completely sure if do it or not
+            cp%qnu_diag(krel-1) = qn_act_diag + cp%qn(krel-1) !+ cp%qn_diag(krel-1)
             cp%single_act((krel-1)) = qn_act
             cp%single_act_debug(krel-1) = qn_act_debug
             cp%single_act_diag((krel-1)) = qn_act_diag
@@ -904,16 +910,16 @@ contains
                     tlev = cp%thcu(k-1)*exn_k(plev,Uw_p)
                     !XL
                     !call aer_ccn_act_k(tlev, plev, wlev, totalmass, tym, drop, ier, ermesg)
-                    call aer_ccn_act_k( tlev, plev, wlev, totalmass_debug, tym, drop_debug, ier, ermesg)
+                    !call aer_ccn_act_k( tlev, plev, wlev, totalmass_debug, tym, drop_debug, ier, ermesg)
                     call aer_ccn_act_k( tlev, plev, wlev, totalmass, tym, drop, ier, ermesg, &
                         tpop, tspcs, drop_diag,  &
                         drop_pop, drop_pop_mass, &
                         drop_pop_diag, drop_pop_mass_diag, &
-                        sd%matrix_n(krel-1,:), sd%matrix_dg_dry(krel-1,:), sd%matrix_mspcs(krel-1,:,:), sd%matrix_sigma)
+                        sd%matrix_n(k,:)*emass, sd%matrix_dg_dry(k,:), sd%matrix_mspcs(k,:,:)*emass, sd%matrix_sigma) !to be consistent with yim's totalmass XL2
                     if (ier /= 0) then
                         return
                     endif
-                    qn_act_debug = drop_debug*1.0e6 /sd%rho(k)
+                    !qn_act_debug = drop_debug*1.0e6 /sd%rho(k)
                     qn_act = drop*1.0e6 /sd%rho(k)
                     qn_act_diag = drop_diag*1.0e6 /sd%rho(k)
                     cp%qn_act_pop = drop_pop*1.0e6 /sd%rho(k)
@@ -924,6 +930,12 @@ contains
                 else
                     qn_act_debug = 0.0
                     drop = 0.0
+                    drop_debug = 0.0            ! XL2
+                    drop_diag = 0.0             ! XL2
+                    drop_pop = 0.0              ! XL2
+                    drop_pop_diag = 0.0         ! XL2
+                    drop_pop_mass = 0.0         ! XL2
+                    drop_pop_mass_diag = 0.0    ! XL2
                     qn_act = 0.0
                     qn_act_diag = 0.0
                     cp%qn_act_pop = 0.0
@@ -934,8 +946,11 @@ contains
 
                 cp%qnu(k) = cp%qnu(k) + qn_act
                 !XL
-                cp%qnu_debug(k) = cp%qnu_debug(k) + qn_act_debug!xl XL
+                !cp%qnu_debug(k) = cp%qnu_debug(k) + qn_act_debug!xl XL
                 cp%qnu_diag(k) = cp%qnu_diag(k) + qn_act_diag
+		cp%single_act((k)) = qn_act
+                !cp%single_act_debug(k) = qn_act_debug
+                cp%single_act_diag(k) = qn_act_diag
             endif
         endif
 
@@ -960,33 +975,39 @@ contains
                 cp%qctu(k), cp%qnu(k), cpn, qrj, qsj, &
                 hlu_new, qctu_new, qlu_new, qiu_new, &
                 clu_new, ciu_new, temp, cpn%do_ice, &
-                delta_qn, Uw_p, kbelowlet)
+                delta_qn, Uw_p, kbelowlet, qn_survival) !XL2: use this factor records the fraction of cloud droplets retained after precipitation microphysics 
         else if (cpn%mp_choice.eq.2) then
             call precip2_k (cp%zs(k), cp%ps(k), cp%hlu(k), &
                 cp%qctu(k), cp%qnu(k), cpn, qrj, qsj, &
                 hlu_new, qctu_new, qlu_new, qiu_new, &
                 clu_new, ciu_new, temp, cpn%do_ice, &
-                delta_qn, Uw_p, kbelowlet, sd%dp(k))
+                delta_qn, Uw_p, kbelowlet, sd%dp(k), qn_survival) !XL2
         else if (cpn%mp_choice.eq.3) then
             call precip3_new_k (cp%zs(k), cp%ps(k), cp%hlu(k), &
                 cp%qctu(k), cp%qnu(k), cpn, qrj, qsj, &
                 hlu_new, qctu_new, qlu_new, qiu_new, &
                 clu_new, ciu_new, temp, cpn%do_ice,  &
                 delta_qn, Uw_p, kbelowlet, sd%dp(k), &
-                sd%dz(k), cp%wu(km1),sd%rho(k))
+                sd%dz(k), cp%wu(km1),sd%rho(k), qn_survival) !XL2
         else if (cpn%mp_choice.eq.4) then
             call precip3_k       (cp%zs(k), cp%ps(k), cp%hlu(k), &
                 cp%qctu(k), cp%qnu(k), cpn, qrj, qsj, &
                 hlu_new, qctu_new, qlu_new, qiu_new, &
                 clu_new, ciu_new, temp, cpn%do_ice, &
-                delta_qn, Uw_p, kbelowlet)
+                delta_qn, Uw_p, kbelowlet, qn_survival) !XL2
         else
             call precip_new_k    (cp%zs(k), cp%ps(k), cp%hlu(k), &
                 cp%qctu(k), cp%qnu(k), cpn, qrj, qsj, &
                 hlu_new, qctu_new, qlu_new, qiu_new, &
                 clu_new, ciu_new, temp, cpn%do_ice, &
-                delta_qn, Uw_p, kbelowlet, sd%land, sd%delt, cp%wu(km1))
+                delta_qn, Uw_p, kbelowlet, sd%land, sd%delt, cp%wu(km1), qn_survival) !XL2
         end if
+
+	!cp%qnu_diag(k) = cp%qnu_diag(k)*qn_survival
+        !cp%qnu_debug(k) = cp%qnu_debug(k)*qn_survival
+
+	cp%qnu_diag(k)  = cp%qnu_diag(k) *min(max(qn_survival,0.0),1.0)
+        cp%qnu_debug(k) = cp%qnu_debug(k)*min(max(qn_survival,0.0),1.0)
 
         cp%qctu(k)=qctu_new
         cp%hlu (k)=hlu_new
@@ -1249,7 +1270,7 @@ contains
     subroutine precipitation_k (zs, ps, hlu, qctu, qnu, cpn, qrj, qsj, &
             hlu_new, qctu_new, qlu_new, qiu_new, &
             clu_new, ciu_new, temp, doice, delta_qn, &
-            Uw_p, kbelowlet)
+            Uw_p, kbelowlet, qn_survival)
         type(cpnlist),  intent(in)    :: cpn
         type(uw_params),  intent(inout)    :: Uw_p
         real,           intent(in)    :: zs, ps, hlu, qctu
@@ -1258,9 +1279,12 @@ contains
             qlu_new, qiu_new, clu_new,  &
             ciu_new, temp
         logical,        intent(in)    :: doice, kbelowlet
+        real,           intent(out) :: qn_survival !XL2
 
         real    :: thj, qvj, qlj, qij, qse, thvj, nu, exnj,  &
             auto_th, leff, pcp, qctmp, deltaqc, auto_th2
+
+        qn_survival = 1.0 !fraction after precipitation removal
 
         !Precip at the flux level
         call findt_k (zs,ps,hlu,qctu,thj,qvj,qlj,qij,qse,thvj,doice, &
@@ -1298,9 +1322,11 @@ contains
             nu  = max(min((268. - temp)/Uw_p%tice0,1.0),0.0)
 
             if (qlj.le.0) then
+                qn_survival = 0.0  !XL2
                 delta_qn = -qnu
                 qnu = 0
             else
+                qn_survival = 1.0 - qrj*qctmp !XL2
                 delta_qn = qnu * qrj * qctmp
                 qnu      = qnu - delta_qn
             end if
@@ -1320,9 +1346,11 @@ contains
                 !++++yim in-cloud removal of dropelts
                 delta_qn = qnu
                 if (qlj .gt. 0.) then
-                    qnu = qnu*auto_th2/qlj
+                   qn_survival = auto_th2/qlj !XL2
+                   qnu = qnu*auto_th2/qlj
                 else
                     qnu = 0.
+                    qn_survival = 0.0 !XL2
                 end if
                 delta_qn = delta_qn - qnu
             else
@@ -1351,7 +1379,7 @@ contains
     subroutine precip2_k (zs, ps, hlu, qctu, qnu, cpn, qrj, qsj, &
             hlu_new, qctu_new, qlu_new, qiu_new, &
             clu_new, ciu_new, temp, doice, delta_qn, &
-            Uw_p, kbelowlet, delp)
+            Uw_p, kbelowlet, delp, qn_survival) !XL2: qn_survival faction left after precipitation removal
         type(cpnlist),  intent(in)    :: cpn
         type(uw_params),  intent(inout)    :: Uw_p
         real,           intent(in)    :: zs, ps, hlu, qctu, delp
@@ -1360,10 +1388,12 @@ contains
             qlu_new, qiu_new, clu_new,  &
             ciu_new, temp
         logical,        intent(in)    :: doice, kbelowlet
+        real,           intent(out) :: qn_survival ! XL2
 
         real    :: thj, qvj, qlj, qij, qse, thvj, nu, exnj,  &
             auto_th, leff, pcp, qctmp, deltaqc, auto_th2, peff
 
+	qn_survival = 1.0 !XL2
         !Precip at the flux level
         call findt_k (zs,ps,hlu,qctu,thj,qvj,qlj,qij,qse,thvj,doice, &
             Uw_p)
@@ -1392,9 +1422,11 @@ contains
         nu  = max(min((268. - temp)/Uw_p%tice0,1.0),0.0)
 
         if (qlj.le.0) then
+            qn_survival = 0.0
             delta_qn = -qnu
             qnu = 0
         else
+	    qn_survival = 1.0 - qrj*qctmp*cpn%nom_ratio
             delta_qn = qnu * qrj * qctmp * cpn%nom_ratio
             qnu      = qnu - delta_qn
         end if
@@ -1414,7 +1446,7 @@ contains
     subroutine precip3_new_k (zs, ps, hlu, qctu, qnu, cpn, qrj, qsj, &
             hlu_new, qctu_new, qlu_new, qiu_new, &
             clu_new, ciu_new, temp, doice, delta_qn, &
-            Uw_p, kbelowlet, delp, delz, wu, rho)
+            Uw_p, kbelowlet, delp, delz, wu, rho, qn_survival)
         type(cpnlist),  intent(in)    :: cpn
         type(uw_params),  intent(inout)    :: Uw_p
         real,           intent(in)    :: zs, ps, hlu, qctu, delp, delz, wu, rho
@@ -1423,10 +1455,12 @@ contains
             qlu_new, qiu_new, clu_new,  &
             ciu_new, temp
         logical,        intent(in)    :: doice, kbelowlet
+        real,           intent(out) :: qn_survival
 
         real    :: thj, qvj, qlj, qij, qse, thvj, nu, exnj, peff_l, peff_i, &
             auto_th, leff, pcp, qctmp, deltaqc, auto_th0, qneff, wuu, tmp
 
+	qn_survival = 1.0 !XL2
         !Precip at the flux level
         call findt_k (zs,ps,hlu,qctu,thj,qvj,qlj,qij,qse,thvj,doice, &
             Uw_p)
@@ -1469,6 +1503,7 @@ contains
 
         if (qrj .gt.0.) then
             qneff = qrj/max(qlj,  1.e-28)
+            qn_survival = 1.0 - qneff*cpn%nom_ratio !XL2
             delta_qn = qnu * qneff * cpn%nom_ratio
         else
             delta_qn = 0.
@@ -1478,6 +1513,7 @@ contains
         if (qlj.le.0) then
             delta_qn = -qnu
             qnu = 0
+            qn_survival = 0 !XL2
         end if
 
         temp=thj*exnj
@@ -1499,7 +1535,7 @@ contains
     subroutine precip3_k (zs, ps, hlu, qctu, qnu, cpn, qrj, qsj, &
             hlu_new, qctu_new, qlu_new, qiu_new, &
             clu_new, ciu_new, temp, doice, delta_qn, &
-            Uw_p, kbelowlet)
+            Uw_p, kbelowlet, qn_survival) !XL2
         type(cpnlist),  intent(in)    :: cpn
         type(uw_params),  intent(inout)    :: Uw_p
         real,           intent(in)    :: zs, ps, hlu, qctu
@@ -1511,7 +1547,9 @@ contains
 
         real    :: thj, qvj, qlj, qij, qse, thvj, nu, exnj,  &
             auto_th, leff, pcp, qctmp, deltaqc, peff
+	real,           intent(out) :: qn_survival !XL2
 
+	qn_survival = 1.0 !XL2
         !Precip at the flux level
         call findt_k (zs,ps,hlu,qctu,thj,qvj,qlj,qij,qse,thvj,doice, &
             Uw_p)
@@ -1557,9 +1595,11 @@ contains
         if (qlj.le.0) then
             delta_qn = -qnu
             qnu = 0
+	    qn_survival = 0.0 !XL2
         else
             delta_qn = qnu * qrj * qctmp
             qnu      = qnu - delta_qn
+            qn_survival = 1.0 - qrj*qctmp !XL2
         end if
 
         leff     = (1-nu)*Uw_p%HLv + nu*Uw_p%HLs
@@ -1579,7 +1619,7 @@ contains
     subroutine precip_new_k    (zs, ps, hlu, qctu, qnu, cpn, qrj, qsj, &
             hlu_new, qctu_new, qlu_new, qiu_new, &
             clu_new, ciu_new, temp, doice, delta_qn, &
-            Uw_p, kbelowlet, land, delt, wu)
+            Uw_p, kbelowlet, land, delt, wu, qn_survival)
         type(cpnlist),  intent(in)    :: cpn
         type(uw_params),  intent(inout)    :: Uw_p
         real,           intent(in)    :: zs, ps, hlu, qctu, land, delt, wu
@@ -1592,7 +1632,9 @@ contains
         real    :: thj, qvj, qlj, qij, qse, thvj, nu, exnj,  &
             auto_th, leff, pcp, qctmp
         real    :: Nl, fliq, ql0, qi0
+	real,           intent(out) :: qn_survival
 
+        qn_survival = 1.0
         !Precip at the flux level
         call findt_k (zs,ps,hlu,qctu,thj,qvj,qlj,qij,qse,thvj,doice, &
             Uw_p)
@@ -1634,9 +1676,11 @@ contains
             if (qlj.le.0) then
                 delta_qn = -qnu
                 qnu = 0
+		qn_survival = 0.0
             else
                 delta_qn = qnu * qrj / qctmp
                 qnu      = qnu - delta_qn
+		qn_survival = 1.0 - qrj/qctmp
             end if
             leff     = (1-nu)*Uw_p%HLv + nu*Uw_p%HLs
             qctu_new = qctu - (qrj + qsj)
@@ -1646,6 +1690,7 @@ contains
             clu_new  = qlu_new
             ciu_new  = qiu_new
         else
+            delta_qn = 0.0       ! ADD: no droplet removal at this level
             qrj      = 0.
             qsj      = 0.
             qctu_new = qctu
@@ -1900,6 +1945,8 @@ contains
             cp%qnu (k)   =0.;
             cp%qnu_debug (k)   =0.;
             cp%qnu_diag (k)   =0.;
+            cp%single_act(k) =0.;
+            cp%single_act_diag(k) =0.;
             cp%uu  (k)   =cp%uu(krel-1)
             cp%vu  (k)   =cp%vu(krel-1)
             ct%hlflx(k)  =cp%umf(k)*(cp%hlu (k)-(cp%hl (kp1)+sd%sshl (kp1)*(sd%ps(k)-sd%p(kp1))))

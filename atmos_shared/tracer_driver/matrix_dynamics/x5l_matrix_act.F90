@@ -484,7 +484,11 @@ module matrix_actv
         fracactm(i) = 0.5d+00 * (1.0d+00 - tmp2 )      ! [1]
         nact(i)     = fracactn(i) * xnap(i)                                           ! [#/m^3]
         mact(i)     = fracactm(i) * xmap(i)                                           ! [ug/m^3]
-        !--------------------------------------------------------------------------------------------------------------
+        !--------------------------XL NOTE: MANUALLY ADJUST RESULTS--------------------------------------------------------------------------------
+      !   if (rg(i) < 30.e-3) then !geometrix mean radius in um
+      !       nact(i) = 0
+      !       mact(i) = 0
+      !   endif
       enddo 
 
       end subroutine actfrac_mat

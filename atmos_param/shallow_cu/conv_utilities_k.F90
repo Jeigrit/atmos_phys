@@ -424,7 +424,8 @@ contains
   subroutine pack_sd_k (land, coldT, delt, pmid, pint, zmid, zint,      &
               u, v, omg, t, qv, ql, qi, qa, qn, am1, am2, am3, am4,     &
               amx1, amx2, amx3, amx4,                                   &
-              matrix_N,   matrix_Dg_dry, matrix_kappa,                  & !matrix input
+              !qn_diag,                                                  & !xl: for double call diag
+	      matrix_N,   matrix_Dg_dry, matrix_kappa,                  & !matrix input
               matrix_MSPCS, matrix_sigma,                            & !matrix input
               tracers, src_choice, tdt_rad, tdt_dyn, qvdt_dyn, qidt_dyn,&
               dgz_dyn, ddp_dyn, tdt_dif, dgz_phy, qvdt_dif, qidt_dif, sd, Uw_p)
@@ -483,6 +484,7 @@ contains
        sd % qi    (k) = max(qi(nk), 0.)
        sd % qa    (k) = max(qa(nk), 0.)
        sd % qn    (k) = max(qn(nk), 0.)
+       !sd % qn_diag(k) = max(qn_diag(nk), 0.) ! xl
        sd % u     (k) = u(nk)
        sd % v     (k) = v(nk)
        sd % omg   (k) = omg(nk)

@@ -39,8 +39,8 @@ MODULE AERO_NPF
     ! conversion of a nucleation rate to a particle formation rate at a
     ! larger user-selected size.
     !-------------------------------------------------------------------------------------------------------------
-    !LOGICAL, PARAMETER :: KK02 = .TRUE.
-    LOGICAL, PARAMETER :: KK02 = .FALSE. !XL
+    LOGICAL, PARAMETER :: KK02 = .TRUE. !XL re-enabled Kerminen&Kulmala (2002) 1nm->3nm survival
+    ! LOGICAL, PARAMETER :: KK02 = .FALSE. !XL
     LOGICAL, PARAMETER :: WRITE_F_KK02 = .FALSE.
 
     !-------------------------------------------------------------------------------------------------------------
@@ -94,7 +94,9 @@ MODULE AERO_NPF
     !-------------------------------------------------------------------------------------------------------------
     REAL, PARAMETER :: J_LOWER = 1.0D-07    ! [#/cm^3/s]
     REAL, PARAMETER :: J_UPPER = 1.0D+07    ! [#/cm^3/s]
-
+    !XL2: global scalar tuning factor applied to the particle formation rate DNDT.
+    !     1.0 = no tuning. Reduce (e.g. 0.1) to slow NPF uniformly.
+    REAL, PARAMETER :: NPF_TUNE_FAC = 1.0 ! [1] XL2: test tune 1e-3 
     !-------------------------------------------------------------------------------------------------------------
     ! NPFMASS(I,N) is the sulfate mass [ugSO4] per new particle of volume VNU for I=NINT[RH(%)].
     !
@@ -104,7 +106,7 @@ MODULE AERO_NPF
     !   (3) sulfuric acid      - second index set to 0
     !-------------------------------------------------------------------------------------------------------------
     !REAL, SAVE :: NPFMASS(0:100,0:2)   ! [ugSO4/particle]
-    !INTEGER, SAVE :: NPFMASS_REGIME = 2   ! second index to NPFMASS
+    INTEGER :: NPFMASS_REGIME = 2   ! second index to NPFMASS
     ! Arrays for Yu scheme
     !REAL*8        :: C(MC),RH(MRH),T(MT),Q(MQ),S(MS),B(MB)
     !REAL*8        :: XJTIMN(MC,MRH,MT,MQ,MS,MB), XRSTAR(MC,MRH,MT,MB)
@@ -113,7 +115,7 @@ CONTAINS
     !------------------------------------------------------------------------------ 
     !CALL NPFRATE(PRS,RH,TEMP,FLAND,XH2SO4_SS_WNPF,SO4RATE,XNH3,KC,DNDT,DMDT_SO4,ICALLNPFRATE)
     !SUBROUTINE NPFRATE(PRS,RH,TEMP,XH2SO4,SO4RATE,KC,DNDT,DMDT_SO4,ICALL)!XL
-    SUBROUTINE NPFRATE(PRS,RH,TEMP,FLAND,XH2SO4,H2SO4RATE,XNH3,KC,DNDT,DMDT_H2SO4,ICALL)
+    SUBROUTINE NPFRATE(PRS,RH,TEMP,FLAND,XH2SO4,H2SO4RATE,XNH3,KC,DNDT,DMDT_H2SO4,ICALL, DMEAN_NM)
         !-------------------------------------------------------------------------------------------------------------------
         !     DLW 2006.           
         !     Routine to calculate the rate of production of new particles and the 
@@ -132,6 +134,7 @@ CONTAINS
          REAL, INTENT(IN)   :: KC        ! condensational sink [1/s]
          REAL, INTENT(IN)   :: FLAND     ! land fraction
          INTEGER, INTENT(IN)   :: ICALL     ! flag signalling type of call
+         REAL :: DMEAN_NM  ! XL2: number-mean diameter of avg mass of pre-existing aerosol [nm]
 
         ! Output arguments.
 
@@ -145,7 +148,7 @@ CONTAINS
         REAL :: JION        ! ion-ion recombination nucleation rate [cm^-3 s^-1]
         REAL :: SO4MASS     ! mass of SO4 per new particle [ugSO4]
         REAL :: H2SO4_TMP   ! [H2SO4] scratch variable [molecules/cm^3]
-!        REAL :: NH3_TMP     ! [NH3]   scratch variable [ppt]                 
+        REAL :: NH3_TMP     ! [NH3]   scratch variable [ppt] ! XL2: restored for F_KK02                
         REAL :: JP_TO_J     ! ratio of the particle formation rate to the nucleation rate [1]
         !-------------------------------------------------------------------------------------------------------------
         ! In the call to NUCLEATION_RATE, RH is converted to [%], the sulfuric
@@ -156,7 +159,7 @@ CONTAINS
         REAL, PARAMETER :: AVO = AVOGNO
         REAL, PARAMETER :: UGM3_NCM3   = 1.0D-12 * AVO / MW_H2SO4   ! [ugSO4/m^3] to [#/cm^3]
         H2SO4_TMP = UGM3_NCM3 * MAX ( XH2SO4, 1.0D-30 )     ! [molecule/cm^3]
-!        NH3_TMP   =   1.0D+06 * MAX ( XNH3  , 1.0D-30 )     ! [ppt]
+        NH3_TMP   =   1.0D+06 * MAX ( XNH3  , 1.0D-30 )     ! [ppt]
         IF (INUC.EQ.2) CALL NUCLEATION_RATE(TEMP, 1.0D+02*RH, H2SO4_TMP,JGAS,JION,JTOT) !XL     
 !        IF (INUC.ne.5) CALL NUCLEATION_RATE( TEMP, 1.0D+02*RH, H2SO4_TMP, NH3_TMP, &
 !                &  ZHEIGHT(ILAY), JTOT, JGAS, JION )
@@ -190,15 +193,18 @@ CONTAINS
            !   if (mpp_root_pe().eq.mpp_pe()) then
            !         write(*,*) "xlafter", DNDT
            !   endif
-           ! IF( KK02 ) THEN
-           !     CALL F_KK02( PRS, TEMP, 1.0D+02*RH, H2SO4_TMP, NH3_TMP, KC, DNU_NM, DSTAR_NM, JP_TO_J )
-           !    DNDT = ( 1.0D+06 * JTOT ) * JP_TO_J ! Convert [#/cm^3/s] to [#/m^3/s].
-           !ELSE
+        !XL2: KK02 branch restored. JP_TO_J = exp( ETA*(1/DNU_NM - 1/DSTAR_NM) ) <= 1
+            !     accounts for coagulational scavenging losses during growth 1nm -> 3nm.
+           IF( KK02 ) THEN
+               CALL F_KK02( PRS, TEMP, 1.0D+02*RH, H2SO4_TMP, NH3_TMP, KC, DMEAN_NM, DNU_NM, DSTAR_NM, JP_TO_J ) !XL2: adding DMEAN_NM for KK02 calculation
+              DNDT = ( 1.0D+06 * JTOT ) * JP_TO_J ! Convert [#/cm^3/s] to [#/m^3/s].
+           ELSE
               DNDT = CONV_NUCL_TO_NPF * JTOT      ! CONV_NUCL_TO_NPF includes the [#/cm^3/s] to [#/m^3/s] conversion. 
-           ! ENDIF
+           ENDIF
+           DNDT = NPF_TUNE_FAC * DNDT              !XL2: optional scalar tuning
 !        ELSEIF( INUC.EQ.4 ) THEN    ! Eisele and McMurry (1997) curves are used.
 !            IF( KK02 ) THEN
-!                CALL F_KK02( PRS, TEMP, 1.0D+02*RH, H2SO4_TMP, NH3_TMP, KC, DNU_NM, DNPF_NM, JP_TO_J )
+!                CALL F_KK02( PRS, TEMP, 1.0D+02*RH, H2SO4_TMP, NH3_TMP, KC, DNU_NM, DNPF_NM, JP_TO_J ) !Here the NPFMASS_REGIME get updated
 !                DNDT = ( 1.0D+06 * JTOT ) * JP_TO_J ! Convert [#/cm^3/s] to [#/m^3/s].
 !            ELSE
 !                DNDT = CONV_EMNPF_TO_NPF * JTOT     ! CONV_EMNPF_TO_NPF includes the [#/cm^3/s] to [#/m^3/s] conversion.
@@ -401,11 +407,12 @@ CONTAINS
          JION = 0.0D+00
 !        ENDIF
 !
-!        IF( INUC.EQ.1 .OR. INUC.EQ.3 .OR. INUC.EQ.4 ) THEN
-!            JTOT = MIN( MAX( JGAS+JION, J_LOWER ), J_UPPER )
-!        ELSEIF( INUC.EQ.2 ) THEN   ! Higher upper limit for Vehkamaki et al. 2002
-         JTOT = MIN( MAX( JGAS+JION, J_LOWER ), 1.0D+10 ) 
-!        ENDIF
+       IF( INUC.EQ.1 .OR. INUC.EQ.3 .OR. INUC.EQ.4 ) THEN
+           JTOT = MIN( MAX( JGAS+JION, J_LOWER ), J_UPPER )
+       ELSEIF( INUC.EQ.2 ) THEN   ! Higher upper limit for Vehkamaki et al. 2002
+         !JTOT = MIN( MAX( JGAS+JION, J_LOWER ), 1.0D+10 ) !XL2: this is original, now i change it to 1d7
+	JTOT = MIN( MAX( JGAS+JION, J_LOWER ), J_UPPER )
+       ENDIF
 !
 !        RETURN
     END SUBROUTINE NUCLEATION_RATE
@@ -1274,272 +1281,279 @@ CONTAINS
 !    END SUBROUTINE NUCL_EISELE_MCMURRY
 !
 !
-!SUBROUTINE F_KK02(PRS,TK,RHPERCENT,NAPERCM3,NH3PPT,KC,DNPF_NM,DNUC_NM,JP_TO_J)
-!        !-----------------------------------------------------------------------------------------------------------------------
-!        !     DLW, 8-1-06.
-!        !     Routine to calculate the ratio of the new particle formation rate at
-!        !     a user-specified diameter to the nucleation rate.
-!        !-----------------------------------------------------------------------------------------------------------------------
-!        IMPLICIT NONE
-!
-!        ! Input arguments.
-!
-!        REAL :: PRS       ! ambient pressure               [Pa]
-!        REAL :: TK        ! ambient temperature            [K]
-!        REAL :: RHPERCENT ! relative humidity              [%]
-!        REAL :: NAPERCM3  ! sulfuric acid concentration    [#/cm^3]
-!        REAL :: NH3PPT    ! ammonia concentration          [ppt]         
-!        REAL :: KC        ! condensational sink            [1/s]         
-!        REAL :: DNPF_NM   ! user-selected diameter for new particles    [nm]         
-!        REAL :: DNUC_NM   ! initial diameter before growth to size DNPF [nm]         
-!
-!        ! Output arguments.
-!
-!        REAL :: JP_TO_J   ! ratio of new particle formation rate at diameter DNP
-!        ! to the nucleation rate. [1]
-!
-!        ! Local scratch variables.
-!
-!        REAL :: M_EFFECTIVE  ! effective molar mass of H2SO4 including the water
-!        ! and ammonia that instantaneously equilibrate with
-!        ! the particle [g/mol]
-!        REAL :: GR_INORG     ! growth rate in the free-molecular regime due to 
-!        ! inorganic species [nm/h]
-!        REAL :: X_NH3        ! # of NH3 molecules condensing per H2SO4 molecule
-!        ! - lies in the range 0-2 [1]
-!        REAL :: X_H2O        ! # of H2O molecules condensing per H2SO4 molecule [1]
-!        REAL :: GAMMA        ! Eq.(22) of KK2002. [nm^2 m^2 h^-1]
-!        REAL :: DMEAN_NM     ! number mean diameter over all modes [nm]
-!        REAL :: CS_PRIME     ! condensational sink espressed as  s [m^-2]
-!        REAL :: ETA          ! ETA parameter of the KK2002 model   [nm]
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! The growth rate due to H2SO4+H2O+NH3 condensation can be expressed as
-!        !
-!        !     GR(nm/h) = GR_CONST * T^0.5 * Meff(g/mol) * C(#/cm^3) 
-!        !
-!        ! where Meff is the effective molar mass of H2SO4 with water and ammonia
-!        ! instantaneously equilibrating to the particle. See notes of 7-19-05.
-!        ! Free-molecular growth is assumed.
-!        ! 
-!        ! ALPHA is the mass accommodation coefficient[1]. See Eq.(20) of KK02:
-!        !   ALPHA should be unity here, even if less than that elsewhere.  
-!        ! 
-!        ! DSTAR_DENSITY is the density of a critical nucleus [g/cm^3].
-!        !
-!        ! The mean thermal speed of a H2SO4 molecule [m/s] is CMEAN_H2SO4 * T^0.5,
-!        !   with T the absolute temperature [K].
-!        !
-!        ! AVO is Avogadro's number [#/mol]. 
-!        !
-!        ! The factor 3.6D+12 converts [m/s] to [nm/h].
-!        !-----------------------------------------------------------------------------------------------------------------
-!        REAL, PARAMETER :: ALPHA = 1.0D+00                           ! [1]
-!        REAL, PARAMETER :: DSTAR_DENSITY = 1.6D+00                   ! [g/cm^3]
-!        REAL, PARAMETER :: CMEAN_H2SO4 = 14.692171525317413D+00      ! [m/s/K^0.5]
-!        REAL, PARAMETER :: GR_CONST = 0.5D+00 * ALPHA * CMEAN_H2SO4 * 3.6D+12
-!        &                               / ( AVO * DSTAR_DENSITY )
-!        REAL, PARAMETER :: FOURPI = 4.0D+00 * PI 
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! The proportionality factor GAMMA for eq.22 of KK2002 have this 
-!        ! constant extracted.
-!        !-----------------------------------------------------------------------------------------------------------------
-!        REAL, PARAMETER :: GAMMA_PRIME = 11.79348270D+00
-!
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Get the number mean diameter over all modes [nm].
-!        !-----------------------------------------------------------------------------------------------------------------
-!        DMEAN_NM = 1.0D+09 * AVG_DP_OF_AVG_MASS_METERS   ! Stored in aero_param.f.
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Get GAMMA from Eq.(22) in KK2002 [nm^2 m^2 /h].
-!        !
-!        ! DSTAR_DENSITY is in [g/cm^3], with the conversion from [kg/m^3] in
-!        ! KK02 Eq.(22) folded into the parameter GAMMA_PRIME.
-!        !-----------------------------------------------------------------------------------------------------------------
-!        GAMMA = GAMMA_PRIME * DNUC_NM**0.2 * DNPF_NM**0.075 * DMEAN_NM**0.048 
-!        &                    * DSTAR_DENSITY**(-0.33)        * TK**(-0.75)
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Get the effective molecular weight of condensing H2SO4 [g/mol].
-!        !-----------------------------------------------------------------------------------------------------------------
-!        CALL EFFECTIVE_MW(PRS,TK,RHPERCENT,NAPERCM3,NH3PPT,X_NH3,X_H2O)
-!        M_EFFECTIVE = MW_H2SO4 + X_NH3*MW_NH3 + X_H2O*MW_H2O
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Get the growth rate due to condensation of inorganics [nm/h].
-!        !-----------------------------------------------------------------------------------------------------------------
-!        GR_INORG = GR_CONST * SQRT(TK) * M_EFFECTIVE * NAPERCM3 
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Get the condensational sink (CS') in [m^-2].
-!        !-----------------------------------------------------------------------------------------------------------------
-!        CS_PRIME = KC / ( FOURPI * DIFFCOEF_M2S(ILAY) ) 
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Get ETA of the KK2002 formulation [nm].
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ETA = GAMMA * CS_PRIME / MAX( GR_INORG, 1.0D-30 )
-!        ! WRITE(34,*)'ETA,CS_PRIME,GR_INORG,NAPERCM3 = ',ETA,CS_PRIME,GR_INORG,NAPERCM3 
-!
-!        IF(ETA .LT. 56.0D+00) THEN
-!            JP_TO_J = EXP( ETA * ( (1.0D+00/DNPF_NM) - (1.0D+00/DNUC_NM) ) )
-!        ELSE 
-!            JP_TO_J = 1.0D-17
-!        ENDIF
-!        ! WRITE(34,*)'JP_TO_J = ', JP_TO_J 
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! DLW, 8-1-06: All of these variables were fine.
-!        !-----------------------------------------------------------------------------------------------------------------
-!        IF( WRITE_F_KK02 ) THEN
-!            WRITE(AUNIT1,'(/A/)')   'IN SUBROUTINE F_KK02'
-!            WRITE(AUNIT1,*)         'DSTAR_DENSITY,TK,DMEAN_NM,GAMMA,DIFFCOEF_M2S(ILAY)'
-!            WRITE(AUNIT1,'(5D15.5)') DSTAR_DENSITY,TK,DMEAN_NM,GAMMA,DIFFCOEF_M2S(ILAY)
-!            WRITE(AUNIT1,*)         'X_H2O,X_NH3,M_EFFECTIVE,DNUC_NM,DNPF_NM'
-!            WRITE(AUNIT1,'(5D15.5)') X_H2O,X_NH3,M_EFFECTIVE,DNUC_NM,DNPF_NM 
-!            WRITE(AUNIT1,*)         'CS_PRIME,GR_INORG,ETA,JP_TO_J'
-!            WRITE(AUNIT1,'(5D15.5)') CS_PRIME,GR_INORG,ETA,JP_TO_J 
-!            WRITE(AUNIT1,'(A)')     '  '
-!        ENDIF
-!        !-----------------------------------------------------------------------------------------------------------------
-!
-!        RETURN
-!    END SUBROUTINE F_KK02
-!
-!
-!    SUBROUTINE EFFECTIVE_MW(AIRPRS,TK,RHPERCENT,NAPERCM3,NH3PPT,X_NH3,X_H2O)
-!        !-----------------------------------------------------------------------------------------------------------------------
-!        !     Routine to calculate X_NH3 and X_H2O as defined below.
-!        !-----------------------------------------------------------------------------------------------------------------------
-!        IMPLICIT NONE
-!
-!        ! Input arguments.
-!
-!        REAL :: AIRPRS    ! ambient pressure               [Pa]
-!        REAL :: TK        ! ambient temperature            [K]
-!        REAL :: RHPERCENT ! relative humidity              [%]
-!        REAL :: NAPERCM3  ! sulfuric acid concentration    [#/cm^3]
-!        REAL :: NH3PPT    ! ammonia mixing ratio           [ppt]
-!
-!        ! Output arguments.
-!
-!        REAL :: X_NH3     ! # of NH3 molecules condensing per H2SO4 [#]
-!        REAL :: X_H2O     ! # of H2O molecules condensing per H2SO4 [#]
-!
-!        ! Parameters.
-!
-!        !     REAL, PARAMETER :: DNU_NM   = 10.0D+00        ! diameter of new particles [nm]
-!        REAL, PARAMETER :: RRNU_NM  = 2.0D+00/DNU_NM  ! recipocal radius ... [nm^-1]
-!        REAL, PARAMETER :: SQRT_MWH2SO4_OVER_MWNH3 = 2.400D+00
-!        REAL, PARAMETER :: A0_H2SO4 =  0.300D+00
-!        REAL, PARAMETER :: A1_H2SO4 = -0.608D+00
-!        REAL, PARAMETER :: A2_H2SO4 =  0.701D+00
-!        REAL, PARAMETER :: A3_H2SO4 = -0.392D+00
-!        REAL, PARAMETER :: A0_BISO4 =  0.866D+00
-!        REAL, PARAMETER :: A1_BISO4 = -1.965D+00
-!        REAL, PARAMETER :: A2_BISO4 =  1.897D+00
-!        REAL, PARAMETER :: A3_BISO4 = -0.800D+00
-!        REAL, PARAMETER :: A0_AMSO4 =  0.951D+00
-!        REAL, PARAMETER :: A1_AMSO4 = -2.459D+00
-!        REAL, PARAMETER :: A2_AMSO4 =  2.650D+00
-!        REAL, PARAMETER :: A3_AMSO4 = -1.142D+00
-!        !     LOGICAL, PARAMETER :: INCLUDE_KELVIN_EFFECT = .TRUE.
-!        LOGICAL, PARAMETER :: INCLUDE_KELVIN_EFFECT = .FALSE.
-!
-!        ! Local scratch variables.
-!
-!        REAL       :: NH3PERCM3      ! ammonia number concentration [# cm^-3]
-!        REAL       :: MFS            ! mole fraction sulfur in the particle:
-!        !   ( mol S ) / ( mol S + mol H2O )
-!        REAL       :: RHF            ! (fractional RH) * EXP factor for Kelvin effect
-!        REAL       :: A              ! scratch variable for Kelvin effect
-!
-!        NAPERCM3 = MAX ( NAPERCM3, 1.0D-30 )
-!        NH3PPT   = MAX ( NH3PPT,   1.0D-30 )
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Convert NH3 from ppt to molecules cm^-3.
-!        !-----------------------------------------------------------------------------------------------------------------
-!        NH3PERCM3 = 7.25D+04 * NH3PPT * AIRPRS / TK
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! See notes of 7-08-05 for the X_NH3 calculation.
-!        ! The square root arises from a ratio of the thermal velocities for 
-!        !   the two molecules. 
-!        !-----------------------------------------------------------------------------------------------------------------
-!        X_NH3 = MIN ( SQRT_MWH2SO4_OVER_MWNH3 * NH3PERCM3 / NAPERCM3, 2.0D+00 )
-!
-!        !-----------------------------------------------------------------------------------------------------------------
-!        ! Now use the X_NH3 value to classify the new particles as either
-!        !
-!        !  (1) acidic            - treat as pure sulfuric acid
-!        !  (2) half-neutralized  - treat as pure ammonium bisulfate
-!        !  (3) fully-neutralized - treat as pure ammonium sulfate
-!        !
-!        ! Then compute the water uptake for the selected composition.
-!        !-----------------------------------------------------------------------------------------------------------------
-!        IF ( X_NH3 .LT. 0.5D+00 ) THEN
-!
-!            ! Acidic case.
-!
-!            NPFMASS_REGIME = 0                          ! second index to NPFMASS(:,:)
-!            IF ( INCLUDE_KELVIN_EFFECT ) THEN
-!                A = 1.2D+00 - 0.0072D+00*(TK-273.15D+00)
-!                RHF = 0.01D+00 * RHPERCENT * EXP ( -A * RRNU_NM )
-!            ELSE
-!                RHF = 0.01D+00 * RHPERCENT
-!            ENDIF
-!            MFS = A0_H2SO4 + A1_H2SO4*RHF + A2_H2SO4*RHF*RHF + A3_H2SO4*RHF**3
-!
-!        ELSEIF ( X_NH3 .GE. 0.5D+00 .AND. X_NH3 .LE. 1.5D+00 ) THEN
-!
-!            ! Half-neutralized case.
-!
-!            NPFMASS_REGIME = 1                          ! second index to NPFMASS(:,:)
-!            IF ( INCLUDE_KELVIN_EFFECT ) THEN
-!                RHF = 0.01D+00 * RHPERCENT
-!                A = ( 1.2D+00 - 0.0072D+00*(TK-273.15D+00) )
-!                &      * ( 1.0D+00 - 0.17D+00*(1.0D+00-RHF))
-!                &      * ( 1.0D+00 + 0.95D+00*(1.0D+00-RHF))
-!                RHF = RHF * EXP ( -A * RRNU_NM )
-!            ELSE
-!                RHF = 0.01D+00 * RHPERCENT
-!            ENDIF
-!            MFS = A0_BISO4 + A1_BISO4*RHF + A2_BISO4*RHF*RHF + A3_BISO4*RHF**3
-!
-!        ELSE
-!
-!            ! Fully-neutralized case.
-!
-!            NPFMASS_REGIME = 2                          ! second index to NPFMASS(:,:)
-!            IF ( INCLUDE_KELVIN_EFFECT ) THEN
-!                RHF = 0.01D+00 * RHPERCENT
-!                A = ( 1.2D+00 - 0.0072D+00*(TK-273.15D+00) )
-!                &      * ( 1.0D+00 - 0.17D+00*(1.0D+00-RHF))
-!                &      * ( 1.0D+00 + 0.95D+00*(1.0D+00-RHF))
-!                RHF = RHF * EXP ( -A * RRNU_NM )
-!            ELSE
-!                RHF = 0.01D+00 * RHPERCENT
-!            ENDIF
-!            MFS = A0_AMSO4 + A1_AMSO4*RHF + A2_AMSO4*RHF*RHF + A3_AMSO4*RHF**3
-!
-!        ENDIF
-!
-!        IF ( MFS .GT. 0.0D+00 ) THEN   ! The mole fraction S in the particle should exceed zero.
-!            X_H2O = (1.0D+00 - MFS ) / MFS
-!        ELSE                           ! This case should not occur.
-!            X_H2O = 10.0D+00
-!        ENDIF
-!
-!        IF( WRITE_LOG ) WRITE(AUNIT1,'(/A,F6.2,I6/)') 'X_NH3, NPFMASS_REGIME = ', X_NH3, NPFMASS_REGIME
-!        RETURN
-!    END SUBROUTINE EFFECTIVE_MW
+SUBROUTINE F_KK02(PRS,TK,RHPERCENT,NAPERCM3,NH3PPT,KC,DMEAN_NM_IN, DNPF_NM,DNUC_NM,JP_TO_J)
+       !-----------------------------------------------------------------------------------------------------------------------
+       !     DLW, 8-1-06.
+       !     Routine to calculate the ratio of the new particle formation rate at
+       !     a user-specified diameter to the nucleation rate.
+       !-----------------------------------------------------------------------------------------------------------------------
+       IMPLICIT NONE
+
+       ! Input arguments.
+
+       REAL :: PRS       ! ambient pressure               [Pa]
+       REAL :: TK        ! ambient temperature            [K]
+       REAL :: RHPERCENT ! relative humidity              [%]
+       REAL :: NAPERCM3  ! sulfuric acid concentration    [#/cm^3]
+       REAL :: NH3PPT    ! ammonia concentration          [ppt]         
+       REAL :: KC        ! condensational sink            [1/s]  
+       REAL :: DMEAN_NM_IN  ! [nm] XL2       
+       REAL :: DNPF_NM   ! user-selected diameter for new particles    [nm]         
+       REAL :: DNUC_NM   ! initial diameter before growth to size DNPF [nm]         
+
+       ! Output arguments.
+
+       REAL :: JP_TO_J   ! ratio of new particle formation rate at diameter DNP
+       ! to the nucleation rate. [1]
+
+       ! Local scratch variables.
+
+       REAL :: M_EFFECTIVE  ! effective molar mass of H2SO4 including the water
+       ! and ammonia that instantaneously equilibrate with
+       ! the particle [g/mol]
+       REAL :: GR_INORG     ! growth rate in the free-molecular regime due to 
+       ! inorganic species [nm/h]
+       REAL :: X_NH3        ! # of NH3 molecules condensing per H2SO4 molecule
+       ! - lies in the range 0-2 [1]
+       REAL :: X_H2O        ! # of H2O molecules condensing per H2SO4 molecule [1]
+       REAL :: GAMMA        ! Eq.(22) of KK2002. [nm^2 m^2 h^-1]
+       REAL :: DMEAN_NM     ! number mean diameter over all modes [nm]
+       REAL :: CS_PRIME     ! condensational sink espressed as  s [m^-2]
+       REAL :: ETA          ! ETA parameter of the KK2002 model   [nm]
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! The growth rate due to H2SO4+H2O+NH3 condensation can be expressed as
+       !
+       !     GR(nm/h) = GR_CONST * T^0.5 * Meff(g/mol) * C(#/cm^3) 
+       !
+       ! where Meff is the effective molar mass of H2SO4 with water and ammonia
+       ! instantaneously equilibrating to the particle. See notes of 7-19-05.
+       ! Free-molecular growth is assumed.
+       ! 
+       ! ALPHA is the mass accommodation coefficient[1]. See Eq.(20) of KK02:
+       !   ALPHA should be unity here, even if less than that elsewhere.  
+       ! 
+       ! DSTAR_DENSITY is the density of a critical nucleus [g/cm^3].
+       !
+       ! The mean thermal speed of a H2SO4 molecule [m/s] is CMEAN_H2SO4 * T^0.5,
+       !   with T the absolute temperature [K].
+       !
+       ! AVO is Avogadro's number [#/mol]. 
+       !
+       ! The factor 3.6D+12 converts [m/s] to [nm/h].
+       !-----------------------------------------------------------------------------------------------------------------
+       REAL, PARAMETER :: ALPHA = 1.0D+00                           ! [1]
+       REAL, PARAMETER :: DSTAR_DENSITY = 1.6D+00                   ! [g/cm^3]
+       REAL, PARAMETER :: CMEAN_H2SO4 = 14.692171525317413D+00      ! [m/s/K^0.5]
+       REAL, PARAMETER :: GR_CONST = 0.5D+00 * ALPHA * CMEAN_H2SO4 * 3.6D+12 &
+                                      / ( AVOGNO * DSTAR_DENSITY )
+       REAL, PARAMETER :: FOURPI = 4.0D+00 * PI 
+       REAL, PARAMETER :: MW_H2SO4 = 98.0D+00 ! XL2
+       REAL, PARAMETER :: MW_NH3   = 17.0D+00 ! XL2
+       REAL, PARAMETER :: MW_H2O   = 18.0D+00 ! XL2
+       !-----------------------------------------------------------------------------------------------------------------
+       ! The proportionality factor GAMMA for eq.22 of KK2002 have this 
+       ! constant extracted.
+       !-----------------------------------------------------------------------------------------------------------------
+       REAL, PARAMETER :: GAMMA_PRIME = 11.79348270D+00
+
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Get the number mean diameter over all modes [nm].
+       !-----------------------------------------------------------------------------------------------------------------
+       !DMEAN_NM = 1.0D+09 * AVG_DP_OF_AVG_MASS_METERS   ! Stored in aero_param.f.
+       DMEAN_NM = DMEAN_NM_IN   ! XL2: passed from matrix_gfdl (GISS AVG_DP_OF_AVG_MASS equivalent)
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Get GAMMA from Eq.(22) in KK2002 [nm^2 m^2 /h].
+       !
+       ! DSTAR_DENSITY is in [g/cm^3], with the conversion from [kg/m^3] in
+       ! KK02 Eq.(22) folded into the parameter GAMMA_PRIME.
+       !-----------------------------------------------------------------------------------------------------------------
+       GAMMA = GAMMA_PRIME * DNUC_NM**0.2 * DNPF_NM**0.075 * DMEAN_NM**0.048 & 
+                           * DSTAR_DENSITY**(-0.33)        * TK**(-0.75)
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Get the effective molecular weight of condensing H2SO4 [g/mol].
+       !-----------------------------------------------------------------------------------------------------------------
+       CALL EFFECTIVE_MW(PRS,TK,RHPERCENT,NAPERCM3,NH3PPT,X_NH3,X_H2O)
+       M_EFFECTIVE = MW_H2SO4 + X_NH3*MW_NH3 + X_H2O*MW_H2O
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Get the growth rate due to condensation of inorganics [nm/h].
+       !-----------------------------------------------------------------------------------------------------------------
+       GR_INORG = GR_CONST * SQRT(TK) * M_EFFECTIVE * NAPERCM3 
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Get the condensational sink (CS') in [m^-2].
+       ! XL2      ! H2SO4-in-air diffusivity: D0=9.36e-6 m2/s at 273.16K, 101325 Pa (Reid et al. 1987,
+       ! Eq. 11-4.4), scaled to local T,P -- same formula/constants as GISS SETUP_KCI,
+       ! but evaluated at actual grid T,P instead of the standard atmosphere.  !XL2
+       !-----------------------------------------------------------------------------------------------------------------
+       !CS_PRIME = KC / ( FOURPI * DIFFCOEF_M2S(ILAY) ) 
+        CS_PRIME = KC / ( FOURPI * 9.36D-06 * (101325.0D+00/MAX(PRS,1.0D+00)) &
+                       * (TK/273.16D+00)**1.75D+00 ) !XL2
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Get ETA of the KK2002 formulation [nm].
+       !-----------------------------------------------------------------------------------------------------------------
+       ETA = GAMMA * CS_PRIME / MAX( GR_INORG, 1.0D-30 )
+       ! WRITE(34,*)'ETA,CS_PRIME,GR_INORG,NAPERCM3 = ',ETA,CS_PRIME,GR_INORG,NAPERCM3 
+
+       IF(ETA .LT. 56.0D+00) THEN
+           JP_TO_J = EXP( ETA * ( (1.0D+00/DNPF_NM) - (1.0D+00/DNUC_NM) ) )
+       ELSE 
+           JP_TO_J = 1.0D-17
+       ENDIF
+       ! WRITE(34,*)'JP_TO_J = ', JP_TO_J 
+
+      ! !-----------------------------------------------------------------------------------------------------------------
+      ! ! DLW, 8-1-06: All of these variables were fine.
+      ! !-----------------------------------------------------------------------------------------------------------------
+      ! IF( WRITE_F_KK02 ) THEN
+      !     WRITE(AUNIT1,'(/A/)')   'IN SUBROUTINE F_KK02'
+      !     WRITE(AUNIT1,*)         'DSTAR_DENSITY,TK,DMEAN_NM,GAMMA,DIFFCOEF_M2S(ILAY)'
+      !     WRITE(AUNIT1,'(5D15.5)') DSTAR_DENSITY,TK,DMEAN_NM,GAMMA,DIFFCOEF_M2S(ILAY)
+      !     WRITE(AUNIT1,*)         'X_H2O,X_NH3,M_EFFECTIVE,DNUC_NM,DNPF_NM'
+      !     WRITE(AUNIT1,'(5D15.5)') X_H2O,X_NH3,M_EFFECTIVE,DNUC_NM,DNPF_NM 
+      !     WRITE(AUNIT1,*)         'CS_PRIME,GR_INORG,ETA,JP_TO_J'
+      !     WRITE(AUNIT1,'(5D15.5)') CS_PRIME,GR_INORG,ETA,JP_TO_J 
+      !     WRITE(AUNIT1,'(A)')     '  '
+      ! ENDIF
+      ! !-----------------------------------------------------------------------------------------------------------------
+
+       RETURN
+   END SUBROUTINE F_KK02
+
+
+   SUBROUTINE EFFECTIVE_MW(AIRPRS,TK,RHPERCENT,NAPERCM3,NH3PPT,X_NH3,X_H2O)
+       !-----------------------------------------------------------------------------------------------------------------------
+       !     Routine to calculate X_NH3 and X_H2O as defined below.
+       !-----------------------------------------------------------------------------------------------------------------------
+       IMPLICIT NONE
+
+       ! Input arguments.
+
+       REAL :: AIRPRS    ! ambient pressure               [Pa]
+       REAL :: TK        ! ambient temperature            [K]
+       REAL :: RHPERCENT ! relative humidity              [%]
+       REAL :: NAPERCM3  ! sulfuric acid concentration    [#/cm^3]
+       REAL :: NH3PPT    ! ammonia mixing ratio           [ppt]
+
+       ! Output arguments.
+
+       REAL :: X_NH3     ! # of NH3 molecules condensing per H2SO4 [#]
+       REAL :: X_H2O     ! # of H2O molecules condensing per H2SO4 [#]
+
+       ! Parameters.
+
+       !     REAL, PARAMETER :: DNU_NM   = 10.0D+00        ! diameter of new particles [nm]
+       REAL, PARAMETER :: RRNU_NM  = 2.0D+00/DNU_NM  ! recipocal radius ... [nm^-1]
+       REAL, PARAMETER :: SQRT_MWH2SO4_OVER_MWNH3 = 2.400D+00
+       REAL, PARAMETER :: A0_H2SO4 =  0.300D+00
+       REAL, PARAMETER :: A1_H2SO4 = -0.608D+00
+       REAL, PARAMETER :: A2_H2SO4 =  0.701D+00
+       REAL, PARAMETER :: A3_H2SO4 = -0.392D+00
+       REAL, PARAMETER :: A0_BISO4 =  0.866D+00
+       REAL, PARAMETER :: A1_BISO4 = -1.965D+00
+       REAL, PARAMETER :: A2_BISO4 =  1.897D+00
+       REAL, PARAMETER :: A3_BISO4 = -0.800D+00
+       REAL, PARAMETER :: A0_AMSO4 =  0.951D+00
+       REAL, PARAMETER :: A1_AMSO4 = -2.459D+00
+       REAL, PARAMETER :: A2_AMSO4 =  2.650D+00
+       REAL, PARAMETER :: A3_AMSO4 = -1.142D+00
+       !     LOGICAL, PARAMETER :: INCLUDE_KELVIN_EFFECT = .TRUE.
+       LOGICAL, PARAMETER :: INCLUDE_KELVIN_EFFECT = .FALSE.
+
+       ! Local scratch variables.
+
+       REAL       :: NH3PERCM3      ! ammonia number concentration [# cm^-3]
+       REAL       :: MFS            ! mole fraction sulfur in the particle:
+       !   ( mol S ) / ( mol S + mol H2O )
+       REAL       :: RHF            ! (fractional RH) * EXP factor for Kelvin effect
+       REAL       :: A              ! scratch variable for Kelvin effect
+
+       NAPERCM3 = MAX ( NAPERCM3, 1.0D-30 )
+       NH3PPT   = MAX ( NH3PPT,   1.0D-30 )
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Convert NH3 from ppt to molecules cm^-3.
+       !-----------------------------------------------------------------------------------------------------------------
+       NH3PERCM3 = 7.25D+04 * NH3PPT * AIRPRS / TK
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! See notes of 7-08-05 for the X_NH3 calculation.
+       ! The square root arises from a ratio of the thermal velocities for 
+       !   the two molecules. 
+       !-----------------------------------------------------------------------------------------------------------------
+       X_NH3 = MIN ( SQRT_MWH2SO4_OVER_MWNH3 * NH3PERCM3 / NAPERCM3, 2.0D+00 )
+
+       !-----------------------------------------------------------------------------------------------------------------
+       ! Now use the X_NH3 value to classify the new particles as either
+       !
+       !  (1) acidic            - treat as pure sulfuric acid
+       !  (2) half-neutralized  - treat as pure ammonium bisulfate
+       !  (3) fully-neutralized - treat as pure ammonium sulfate
+       !
+       ! Then compute the water uptake for the selected composition.
+       !-----------------------------------------------------------------------------------------------------------------
+       IF ( X_NH3 .LT. 0.5D+00 ) THEN
+
+           ! Acidic case.
+
+           NPFMASS_REGIME = 0                          ! second index to NPFMASS(:,:)
+           IF ( INCLUDE_KELVIN_EFFECT ) THEN
+               A = 1.2D+00 - 0.0072D+00*(TK-273.15D+00)
+               RHF = 0.01D+00 * RHPERCENT * EXP ( -A * RRNU_NM )
+           ELSE
+               RHF = 0.01D+00 * RHPERCENT
+           ENDIF
+           MFS = A0_H2SO4 + A1_H2SO4*RHF + A2_H2SO4*RHF*RHF + A3_H2SO4*RHF**3
+
+       ELSEIF ( X_NH3 .GE. 0.5D+00 .AND. X_NH3 .LE. 1.5D+00 ) THEN
+
+           ! Half-neutralized case.
+
+           NPFMASS_REGIME = 1                          ! second index to NPFMASS(:,:)
+           IF ( INCLUDE_KELVIN_EFFECT ) THEN
+               RHF = 0.01D+00 * RHPERCENT
+               A = ( 1.2D+00 - 0.0072D+00*(TK-273.15D+00) ) &
+                     * ( 1.0D+00 - 0.17D+00*(1.0D+00-RHF)) &
+                     * ( 1.0D+00 + 0.95D+00*(1.0D+00-RHF)) 
+               RHF = RHF * EXP ( -A * RRNU_NM )
+           ELSE
+               RHF = 0.01D+00 * RHPERCENT
+           ENDIF
+           MFS = A0_BISO4 + A1_BISO4*RHF + A2_BISO4*RHF*RHF + A3_BISO4*RHF**3
+
+       ELSE
+
+           ! Fully-neutralized case.
+
+           NPFMASS_REGIME = 2                          ! second index to NPFMASS(:,:)
+           IF ( INCLUDE_KELVIN_EFFECT ) THEN
+               RHF = 0.01D+00 * RHPERCENT
+               A = ( 1.2D+00 - 0.0072D+00*(TK-273.15D+00) ) &
+                     * ( 1.0D+00 - 0.17D+00*(1.0D+00-RHF)) &
+                     * ( 1.0D+00 + 0.95D+00*(1.0D+00-RHF)) 
+               RHF = RHF * EXP ( -A * RRNU_NM )
+           ELSE
+               RHF = 0.01D+00 * RHPERCENT
+           ENDIF
+           MFS = A0_AMSO4 + A1_AMSO4*RHF + A2_AMSO4*RHF*RHF + A3_AMSO4*RHF**3
+
+       ENDIF
+
+       IF ( MFS .GT. 0.0D+00 ) THEN   ! The mole fraction S in the particle should exceed zero.
+           X_H2O = (1.0D+00 - MFS ) / MFS
+       ELSE                           ! This case should not occur.
+           X_H2O = 10.0D+00
+       ENDIF
+
+       !IF( WRITE_LOG ) WRITE(AUNIT1,'(/A,F6.2,I6/)') 'X_NH3, NPFMASS_REGIME = ', X_NH3, NPFMASS_REGIME
+       RETURN
+   END SUBROUTINE EFFECTIVE_MW
 !
 !STEADY_STATE_H2SO4(pfull(i,j,k),rh(i,j,k),t(i,j,k),FLAND,XH2SO4_SS(i,j,k),SO4RATE(i,j,k),XNH3(i,j,k),KC(i,j,k),TSTEP,XH2SO4_SS_WNPF(i,j,k))
-    SUBROUTINE STEADY_STATE_H2SO4(PRS,RH,TEMP,FLAND,XH2SO4_SS,SO4RATE,XNH3,KC,DT,XH2SO4_SS_WNPF)
+    SUBROUTINE STEADY_STATE_H2SO4(PRS,RH,TEMP,FLAND,XH2SO4_SS,SO4RATE,XNH3,KC,DT,XH2SO4_SS_WNPF, DMEAN_NM) !XL
         !------------------------------------------------------------------------------------------------------------------
         !     101706, DLW: Routine to estimate the steady-state concentration of sulfuric acid
         !                  including the consumption of H2SO4 by new particle formation during the current time step.
@@ -1558,7 +1572,7 @@ CONTAINS
         REAL, INTENT(IN)   :: KC               ! condensational sink due to pre-existing aerosol [1/s]
         REAL, INTENT(IN)   :: DT               ! model physics time step [s]
         REAL, INTENT(IN)   :: FLAND
-
+        REAL, INTENT(IN)   :: DMEAN_NM         ! number-mean diameter of avg mass of pre-existing aerosol [nm]  !XL2
         ! Output arguments.
 
         REAL, INTENT(OUT)  :: XH2SO4_SS_WNPF   ! steady-state [H2SO4] including new particle formation [ugSO4/m^3]
@@ -1583,7 +1597,7 @@ CONTAINS
             RETURN
         ENDIF
         XH2SO4_SS_WNPF = XH2SO4_SS + EPS_XH2SO4                                   ! [ugSO4/m^3]
-        CALL NPFRATE(PRS,RH,TEMP,FLAND,XH2SO4_SS_WNPF,SO4RATE,XNH3,KC,DNDT,DMDT_H2SO4,ICALLNPFRATE) 
+        CALL NPFRATE(PRS,RH,TEMP,FLAND,XH2SO4_SS_WNPF,SO4RATE,XNH3,KC,DNDT,DMDT_H2SO4,ICALLNPFRATE, DMEAN_NM) 
         FX = SO4RATE - KC*XH2SO4_SS_WNPF - DMDT_H2SO4                               ! evaluate function [ugSO4/m^3/s]
         IF( FX .GT. 0.0D+00 ) THEN
             ! WRITE(34,*)'FX(XMAX) .GT. 0.0D+00 in STEADY_STATE_H2SO4: FX = ', FX
@@ -1597,7 +1611,7 @@ CONTAINS
 !        !------------------------------------------------------------------------------------------------------------------
         DO I=1, ITMAX
         XH2SO4_SS_WNPF = XH2SO4_SS_WNPF / REDUCTION_FACTOR                      ! [ugSO4/m^3]
-        CALL NPFRATE(PRS,RH,TEMP,FLAND,XH2SO4_SS_WNPF,SO4RATE,XNH3,KC,DNDT,DMDT_H2SO4,ICALLNPFRATE) 
+        CALL NPFRATE(PRS,RH,TEMP,FLAND,XH2SO4_SS_WNPF,SO4RATE,XNH3,KC,DNDT,DMDT_H2SO4,ICALLNPFRATE, DMEAN_NM) 
         FX = SO4RATE - KC*XH2SO4_SS_WNPF - DMDT_H2SO4                             ! evaluate function [ugSO4/m^3/s]
         ! WRITE(34,'(A,I5,5D13.4)')'I,X_SS,X_SS_WNPF,P,DMDT_SO4,FX=',I,XH2SO4_SS,XH2SO4_SS_WNPF,SO4RATE,DMDT_SO4,FX
         IF( FX .GE. 0.0D+00 ) EXIT

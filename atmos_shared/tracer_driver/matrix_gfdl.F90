@@ -62,6 +62,7 @@ module matrix_gfdl
     logical :: matrix_module_init = .false.
     real, parameter :: pi6 = pi/6.0
     integer, parameter :: nb_tracer_max = 9 !maxium number of tracers in a population, i.e. in mxx
+    integer, parameter :: nccn_max = 12 !XL2: maximum number of supersaturations for the ccn diagnostics
     integer :: id_rh,id_kc, id_dmdt_h2so4_tot_cond_npf, id_dndt_npf, id_dmdt_h2so4_npf,id_cond_sink
     integer :: id_h2so4_source, id_pwt, id_zhalf, id_so4_emis !id for budget analysis 
     !define clocks for different processes
@@ -205,6 +206,7 @@ module matrix_gfdl
         integer :: id_pop_coag_pmseas = -1  !coag production of seas mass [ug/m3/s]
         integer :: id_pop_coag_lmseas = -1  !coag loss of seas mass [ug/m3/s]
         integer :: id_pop_aqso4_partition = -1 !aqueous so4 partition to population [ug/m3/s]
+        integer :: id_pop_ccn(nccn_max) = -1 ! XL2: ccn of the population at each supersaturation, ambient [#/cm3], nccn_max  12 
     end type matrix_pop
     real,allocatable :: debug_num_domain(:,:,:,:)
     real, allocatable :: debug_mass_domain(:,:,:,:,:)
@@ -260,12 +262,26 @@ module matrix_gfdl
     real :: rh_cap = 0.97
     integer :: dij_flag = 0. !used for print dij table for testing
     integer :: k_grid_size
+    
+    !----------------------------------------------------------
+    ! XL2: ccn diagnostics at prescribed supersaturations (kappa-kohler, see matrix_ccn_diag)
+    logical :: do_ccn_diag = .false.
+    real    :: ccn_ss(nccn_max) = -1.  ! supersaturations [%]; values <= 0 are ignored;
+                                       ! if none is set: 0.1, 0.2, 0.3, 0.5, 0.7, 1.0
+    real    :: ccn_temp = -1       ! temperature of the kelvin term [K] (ccn counter temperature);
+                                       ! <= 0: use the ambient temperature
+    real    :: ccn_sigma_w = 0.072     ! surface tension of water [N/m]
+    integer :: nccn = 0                ! number of supersaturations in use
+    integer :: id_ccn(nccn_max) = -1, id_ccn_stp(nccn_max) = -1 ! all populations, ambient / stp [#/cm3]
+    integer :: id_cn = -1, id_cn_stp = -1                       ! total particle number, ambient / stp [#/cm3]
+    !----------------------------------------------------------
     ! matrix_configuration is the version used in the calculation
     ! curretly matrix_configuration = debug is used to test toy model
     namelist /matrix_nml / do_matrix, matrix_configuration, & 
         do_coag, coag_configuration, &
         do_intermodal_transfer, intermodal_configuration, &
-        do_aqso4, do_sedimentation, rh_cap
+        do_aqso4, do_sedimentation, rh_cap, &
+        do_ccn_diag, ccn_ss, ccn_temp, ccn_sigma_w !XL2: CCN diagnostic namelist: ccn_ss(nccn_max), 298.15K, 0.072 N/m
 contains
 
     !----------------------------------------------------------------
@@ -446,6 +462,13 @@ contains
             endif
             end do
 
+	    
+	    !------------------------------------------------------------------------------------
+            !               step *: ccn diagnostic calculation
+            !-------------------------------------------------------------------------------------
+	    !ccn at the supersaturations of matrix_nml (diagnostic only: no tracer or source is changed);
+            !must stay after matrix_dry_diameter, which sets vol_dry and kappa_pop of every population
+            if (do_ccn_diag) call matrix_ccn_diag(pfull, t, time_next, is, ie, js, je)
             !------------------------------------------------------------------------------------
             !               step *: test sedimentation at before
             !-------------------------------------------------------------------------------------
@@ -948,6 +971,7 @@ contains
         integer :: io, logunit, verbose, ierr
         integer :: nt, ntt
         logical :: flag
+        character(len=4) :: ccn_name, ccn_text !supersaturation in the names of the ccn diagnostics
         verbose = 3
         !----------------------------------------------------------------
         !	------------------- read nml -------------------
@@ -1158,7 +1182,7 @@ contains
                     matrix_all_pop(n)%rh_crystallization = 0.35
                     matrix_all_pop(n)%dens_dry = 1000
                     matrix_all_pop(n)%sigma = 2.0
-                    matrix_all_pop(n)%def_dens = 2200
+                    matrix_all_pop(n)%def_dens = 2600
                     matrix_all_pop(n)%def_kappa = 0.068
                     matrix_all_pop(n)%def_dg = 1e-6
                 case ('ext')
@@ -1438,6 +1462,47 @@ contains
             endif
             enddo
 
+            !-----------------------------------------------------------------------------
+            ! ccn diagnostics: one field per supersaturation, named after it,
+            ! e.g. 0.1 % -> ccn_0p10, ccn_0p10_stp and <pop>_ccn_0p10 ; 1 % -> ccn_1p00, ...
+            !-----------------------------------------------------------------------------
+            if (do_ccn_diag) then
+                if (all(ccn_ss <= 0.)) ccn_ss(1:6) = (/0.1, 0.2, 0.3, 0.5, 0.7, 1.0/) !ccn_ss: supersaturation in % unit
+                nccn = 0 !number of ccn levels for diagnostics
+                do i = 1, nccn_max !keep the valid supersaturations, in the order given
+                if (ccn_ss(i) > 0.) then
+                    nccn = nccn + 1
+                    ccn_ss(nccn) = ccn_ss(i) !record diagnostic supersaturation values
+                endif
+                enddo
+                do i = 1, nccn
+                k = nint(ccn_ss(i)*100.) !supersaturation in units of 0.01 %
+                if ((k < 1) .or. (k > 999) .or. (abs(ccn_ss(i)*100. - k) > 1.e-3)) &
+                    call error_mesg ('matrix_gfdl','ccn_ss must be multiples of 0.01 % between 0.01 % and 9.99 %', fatal)
+                write(ccn_name,'(i1,a,i2.2)') k/100, 'p', mod(k,100) !e.g. 0p10
+                write(ccn_text,'(f4.2)') ccn_ss(i)
+                id_ccn(i) = register_diag_field ( module_name, 'ccn_'//ccn_name, axes(1:3), time, &
+                    'ccn number concentration at '//ccn_text//' % supersaturation, ambient t and p', '#/cm3', &
+                    missing_value=-999. )
+                id_ccn_stp(i) = register_diag_field ( module_name, 'ccn_'//ccn_name//'_stp', axes(1:3), time, &
+                    'ccn number concentration at '//ccn_text//' % supersaturation, at 273.15 K and 1013.25 hPa', '#/cm3', &
+                    missing_value=-999. )
+                do n = 1, npop
+                if ((matrix_all_pop(n)%nb_tracer_pop > 0) .and. (lowercase(trim(matrix_all_pop(n)%name)) .ne. "ext")) then
+                    matrix_all_pop(n)%id_pop_ccn(i) = register_diag_field ( module_name, &
+                        lowercase(trim(matrix_all_pop(n)%name))//'_ccn_'//ccn_name, axes(1:3), time, &
+                        lowercase(trim(matrix_all_pop(n)%name))//' ccn number concentration at '//ccn_text// &
+                        ' % supersaturation, ambient t and p', '#/cm3', missing_value=-999. )
+                endif
+                enddo
+                enddo
+                id_cn = register_diag_field ( module_name, 'cn', axes(1:3), time, &
+                    'particle number concentration of all populations, ambient t and p', '#/cm3', missing_value=-999. )
+                id_cn_stp = register_diag_field ( module_name, 'cn_stp', axes(1:3), time, &
+                    'particle number concentration of all populations, at 273.15 K and 1013.25 hPa', '#/cm3', &
+                    missing_value=-999. )
+            endif
+
             id_aqso4_rate = register_diag_field ( module_name, 'tot_aqso4_rate', axes(1:3),time,    &
                 'tot_aqso4_rate', 'ug/m3/s', missing_value=-999. )
         end if      
@@ -1693,7 +1758,8 @@ contains
         real :: d_wet_pop(size(rt,1), size(rt,2), size(rt,3))
         real :: dens_wet_pop(size(rt,1), size(rt,2), size(rt,3))
         real :: vdep(size(rt,3)), air_dens(size(rt,3)), dz(size(rt,3))
-        logical :: use_sj_sedimentation_solver 
+        real :: vdep_mass(size(rt, 3)), vdep_num(size(rt, 3))
+	logical :: use_sj_sedimentation_solver 
         real :: mtv 
         real :: dens_dry_pop(size(rt,1),size(rt,2),size(rt,3)), kappa_pop(size(rt,1),size(rt,2),size(rt,3))
         real :: dg_dry_pop(size(rt,1),size(rt,2),size(rt,3)), pop_num(size(rt,1),size(rt,2),size(rt,3))
@@ -1737,24 +1803,43 @@ contains
         else
             kb=kd
         endif
+	do k=1,kb
+		vdep_mass(k) = sedimentation_velocity(t(i,j,k),pfull(i,j,k),d_wet_pop(i,j,k)/2,dens_wet_pop(i,j,k)) ! settling velocity [m/s]
+		vdep_mass(k) = min(dz(k)/dt, vdep_mass(k))
+		vdep_num(k) = sedimentation_velocity(t(i,j,k),pfull(i,j,k),dg_wet_pop(i,j,k)/2,dens_wet_pop(i,j,k)) ! settling velocity [m/s]
+		!add constrain for vdep as 30um particle sediment more than 1 grid, making sj_scheme not conserve
+            	vdep_num(k) = min(dz(k)/dt, vdep_num(k))
+	enddo
         !calculate deposition velocity
         !calculate flux based on mass/number tracer
         do icount = 1, nb_tracer_pop
-        n_rt = matrix_all_pop(ipop)%tracer_index(icount) !tracer index in the population
+        n_rt = matrix_all_pop(ipop)%tracer_index(icount) !tracer index in the population      
         if (lowercase(matrix_all_tracer(n_rt)%type) .eq. "mass") then
-            !calculate deposition velocity
-            do k=1,kb
-            vdep(k) = sedimentation_velocity(t(i,j,k),pfull(i,j,k),d_wet_pop(i,j,k)/2,dens_wet_pop(i,j,k)) ! settling velocity [m/s]
-            !add constrain for vdep as 30um particle sediment more than 1 grid, making sj_scheme not conserve
-            vdep(k) = min(dz(k)/dt, vdep(k))
-            enddo
-        elseif (lowercase(matrix_all_tracer(n_rt)%type) .eq. "number") then
-            do k=1,kb
-            vdep(k) = sedimentation_velocity(t(i,j,k),pfull(i,j,k),dg_wet_pop(i,j,k)/2,dens_wet_pop(i,j,k)) ! settling velocity [m/s]
-            !add constrain for vdep as 30um particle sediment more than 1 grid, making sj_scheme not conserve
-            vdep(k) = min(dz(k)/dt, vdep(k))
-            enddo
-        endif
+		vdep(1:kb) = vdep_mass(1:kb)
+	elseif (lowercase(matrix_all_tracer(n_rt)%type) .eq. "number") then
+		vdep(1:kb) = vdep_num(1:kb)
+	endif 
+      ! !--------------------------------------------default version -----------------------------------------------------------------
+      ! if (lowercase(matrix_all_tracer(n_rt)%type) .eq. "mass") then
+      !      !calculate deposition velocity
+      !      do k=1,kb
+      !      vdep(k) = sedimentation_velocity(t(i,j,k),pfull(i,j,k),d_wet_pop(i,j,k)/2,dens_wet_pop(i,j,k)) ! settling velocity [m/s]
+      !      !add constrain for vdep as 30um particle sediment more than 1 grid, making sj_scheme not conserve
+      !      vdep(k) = min(dz(k)/dt, vdep(k))
+      !      enddo
+      !  elseif (lowercase(matrix_all_tracer(n_rt)%type) .eq. "number") then
+      !      do k=1,kb
+      !      vdep(k) = sedimentation_velocity(t(i,j,k),pfull(i,j,k),dg_wet_pop(i,j,k)/2,dens_wet_pop(i,j,k)) ! settling velocity [m/s]
+      !      !add constrain for vdep as 30um particle sediment more than 1 grid, making sj_scheme not conserve
+      !      vdep(k) = min(dz(k)/dt, vdep(k))
+      !      enddo
+      !  endif
+      ! 
+       !!-----test sediment velocity the same for number and mass tracers
+       !do k=1,kb
+       !vdep(k) = sedimentation_velocity(t(i,j,k),pfull(i,j,k),dg_wet_pop(i,j,k)/2,dens_wet_pop(i,j,k)) ! settling velocity [m/s]
+       !vdep(k) = min(dz(k)/dt, vdep(k))
+       !enddo
 
 
 
@@ -2256,6 +2341,10 @@ contains
         real,intent(inout) :: kc(:,:,:) !kc: total condensation sink (1/s) for all population in a grid
         real :: kc_aeq1(size(pfull,1),size(pfull,2),size(pfull,3)) !kc_aeq1: total condensation sink (1/s) using accomadation coefficient=1
         real :: number_pop(size(pfull,1),size(pfull,2),size(pfull,3)) !number concentration #/m3
+        real :: dmean_num(size(pfull,1),size(pfull,2),size(pfull,3)) !XL2: sum(Dp_avg_mass*N)
+        real :: dmean_den(size(pfull,1),size(pfull,2),size(pfull,3)) !XL2: sum(N), denominator of the calculation
+        real :: dmean_nm (size(pfull,1),size(pfull,2),size(pfull,3)) !XL2: number-mean diam of avg mass [nm]
+        real :: dp_fac                                               !XL2: dg -> diam-of-avg-mass factor
         real :: h2so4rate(size(pfull,1),size(pfull,2),size(pfull,3)) ! average h2so4 production rate [ugso4/m^3/s]
         real :: xh2so4_ss(size(pfull,1),size(pfull,2),size(pfull,3)), xh2so4_ss_wnpf(size(pfull,1),size(pfull,2),size(pfull,3))
         real :: pq_growth(size(pfull,1),size(pfull,2),size(pfull,3)), tot_h2so4_loss(size(pfull,1),size(pfull,2),size(pfull,3))
@@ -2282,11 +2371,18 @@ contains
         dmdt_h2so4_tot = 0.
         dmdt_h2so4_npf = 0.
         dndt_npf = 0.
+        dmean_num = 0.0   !XL2
+        dmean_den = 0.0   !XL2
+        dmean_nm = 0.0   !XL2
         do n=1,npop
         if ((matrix_all_pop(n)%nb_tracer_pop > 0) .and. (lowercase(trim(matrix_all_pop(n)%name)) .ne. "ext")) then
             number_pop = matrix_all_tracer(matrix_all_pop(n)%i_n)%value_in_matrix(is:ie,js:je,:) !number concentration of a population
             kc = kc + kci_coef_pop(n,:,:,:)*number_pop !m3/s * #/m3 = 1/s, 3d for each grid
             kc_aeq1 = kc_aeq1 + kci_aeq1_pop(n,:,:,:)*number_pop !m3/s * #/m3 = 1/s, 3d for each grid
+            !XL2: number-weighted diameter of average mass (GISS: SUM(DP(:)*NI(:))/SUM(NI(:)))
+            dp_fac    = exp( 1.5d0 * log(matrix_all_pop(n)%sigma)**2 ) !XL2
+            dmean_num = dmean_num + matrix_all_pop(n)%dg_wet(is:ie,js:je,:) * dp_fac * number_pop !XL2
+            dmean_den = dmean_den + number_pop !XL2
             !-----------test if inf exist
             if (mpp_root_pe().eq.mpp_pe()) then
                 if (any( (number_pop>huge(0.0)) .or. (number_pop < -huge(0.0)) )) then
@@ -2297,7 +2393,14 @@ contains
         endif
         enddo
         kc = max(1e-32, kc)
-        kc_aeq1 = max(1e-32, kc)
+        kc_aeq1 = max(1e-32, kc_aeq1)
+	!XL2: [nm], fallback to GISS default 150 nm for clean/uninitialized columns
+        where ( dmean_den > 1.0 .and. dmean_num > 0.0 )
+            dmean_nm = 1.0d9 * dmean_num / dmean_den
+        elsewhere
+            dmean_nm = 150.0d0
+        end where
+        dmean_nm = min( max( dmean_nm, 10.0d0 ), 1000.0d0 )
 
         !test if inf exist
         if (mpp_root_pe().eq.mpp_pe()) then
@@ -2325,7 +2428,7 @@ contains
                 xh2so4_ss(i,j,k) = min( h2so4rate(i,j,k)/kc(i,j,k), xh2so4_init(i,j,k) )  !steady-state h2so4 [ugh2so4/m^3]
 
                 call steady_state_h2so4(pfull(i,j,k),rh(i,j,k),t(i,j,k),fland(i,j,k),xh2so4_ss(i,j,k), &
-                    h2so4rate(i,j,k),xnh3(i,j,k),kc(i,j,k),tstep,xh2so4_ss_wnpf(i,j,k))
+                    h2so4rate(i,j,k),xnh3(i,j,k),kc(i,j,k),tstep,xh2so4_ss_wnpf(i,j,k), dmean_nm(i,j,k))
                 xh2so4_nucl(i,j,k) = xh2so4_ss_wnpf(i,j,k)                       ! [h2so4] for nucl., gr, and cond. calculation [ugso4/m^3]
             else
                 ih2so4_path(i,j,k) =2
@@ -2336,9 +2439,9 @@ contains
             enddo
             enddo
             enddo
-            !xl: place to call matrix_npf
-            call matrix_npfrate(pfull, rh, t, fland, xh2so4_nucl, h2so4rate, kc_aeq1,dndt_npf,dmdt_h2so4_npf)
-
+            !!xl: place to call matrix_npf
+            !call matrix_npfrate(pfull, rh, t, fland, xh2so4_nucl, h2so4rate, kc_aeq1,dndt_npf,dmdt_h2so4_npf)
+	    call matrix_npfrate(pfull, rh, t, fland, xh2so4_nucl, h2so4rate, kc_aeq1, dmean_nm, dndt_npf, dmdt_h2so4_npf) !XL2: adding dmean_nm for KK02 calculation
             if (mpp_root_pe().eq.mpp_pe()) then
                 if (any((xh2so4_nucl > huge(0.0)) .or. (xh2so4_nucl < -huge(0.0)))) then
                     call error_mesg('set_matrix_condense_npf', 'infinity exist in xh2so4_nucl', fatal)
@@ -2388,7 +2491,7 @@ contains
     !matrix_npf(pfull, rh, t, so4rate, xh2so4_nucl,kc_aeq1,dndt,dmdt_so4)
     !npfrate(prs,rh,temp,xh2so4,so4rate,kc,dndt,dmdt_so4,icall)!xl
     !matrix_npfrate(pfull, rh, t, fland, xh2so4_nucl, so4rate, kc_aeq1,dndt_npf,dmdt_npf)
-    subroutine matrix_npfrate(pfull,rh,t, fland, h2so4, so4_rate,kc_aeq1,dndt, dmdt_h2so4)
+    subroutine matrix_npfrate(pfull,rh,t, fland, h2so4, so4_rate,kc_aeq1, dmean_nm, dndt, dmdt_h2so4)
         real, intent(in) :: pfull(:,:,:) ! pressure on layers, pa
         real, intent(in) :: rh(:,:,:) ! relative humidity
         !real, intent(in) :: pwt(:,:,:), zhalf(:,:,:)
@@ -2397,6 +2500,7 @@ contains
         real, intent(in) :: h2so4(:,:,:) !gaseous h2so4 in ugso4/m^3
         real, intent(in) :: fland(:,:,:)
         real, intent(in) :: kc_aeq1(:,:,:) !condensation sink with accomadation coefficient =1
+        real, intent(in) :: dmean_nm(:,:,:) !XL2 [nm]
         real, intent(out):: dndt(:,:,:), dmdt_h2so4(:,:,:)
         integer :: it, jt, kt, i,j,k ! number of layers in different direction
         real:: pres_mt, rh_mt, temp_mt, h2so4_mt, p_h2so4rate_mt !local variable for matrix calculation
@@ -2419,7 +2523,7 @@ contains
         !dndt: [m^-3 s^-1], dmdt: [ugso4 m^-3 s^-1]
         !npfrate(prs,rh,temp,fland,xh2so4,so4rate,xnh3,kc,dndt,dmdt_so4,icall)
         !call npfrate(pres_mt,rh_mt,temp_mt,h2so4_mt,p_h2so4rate_mt,dndt(i,j,k),dmdt(i,j,k))
-        call npfrate(pres_mt,rh_mt,temp_mt,0.,h2so4_mt,p_h2so4rate_mt,0.,kc_aeq1(i,j,k),dndt_rec(i,j,k),dmdt_rec(i,j,k),0)
+        call npfrate(pres_mt,rh_mt,temp_mt,0.,h2so4_mt,p_h2so4rate_mt,0.,kc_aeq1(i,j,k),dndt_rec(i,j,k),dmdt_rec(i,j,k),0,dmean_nm(i,j,k))
         enddo
         enddo
         enddo
@@ -3930,7 +4034,7 @@ contains
                 exp_fac = exp(1.5*(log(matrix_all_pop(n)%sigma))**2) 
                 matrix_all_pop(n)%dens_dry(is:ie, js:je, :) = m_dry_all/vol_dry_all*1e-9
                 matrix_all_pop(n)%kappa_pop(is:ie, js:je, :) = kappa_vol_all/vol_dry_all 
-
+		dens_dry = matrix_all_pop(n)%dens_dry(is:ie,js:je,:)	
                 do i=1,it
                 do j=1,jt
                 do k=1,kt
@@ -4045,6 +4149,116 @@ contains
         call mpp_clock_end(hygrow_sub_clock2)
         enddo
     end subroutine
+
+
+    !----------------------------------------------------------------
+    !              subroutine matrix_ccn_diag
+    ! ccn number concentration at the supersaturations ccn_ss [%] of matrix_nml,
+    ! to compare with ccn counters. diagnostic only.
+    !
+    ! each population is a lognormal mode of number n [#/m3], dry volume v [m3/m3],
+    ! volume-weighted hygroscopicity kappa and geometric standard deviation sigma:
+    !       dg  = (v/(pi/6*n))**(1/3) * exp(-1.5*ln(sigma)**2)   geometric mean dry diameter
+    !       a   = 4*sigma_w*mw/(r*t*rho_w)                       kelvin coefficient [m]
+    !       dc  = (4*a**3/(27*kappa*ln(1+ss/100)**2))**(1/3)     critical dry diameter
+    !                                                            (petters & kreidenweis, 2007)
+    !       ccn = n * 0.5*erfc( ln(dc/dg)/(sqrt(2)*ln(sigma)) )  particles larger than dc
+    ! dg is derived from n and v here, so it does not depend on the density used for
+    ! pop%dg_dry. v and kappa are those of matrix_dry_diameter, which must be called first.
+    ! the kelvin term uses ccn_temp (ccn counter temperature), or the ambient
+    ! temperature if ccn_temp <= 0.
+    !
+    ! output [#/cm3]:  ccn_<ss>, cn              all populations, ambient t and p
+    !                  ccn_<ss>_stp, cn_stp      the same at 273.15 K and 1013.25 hPa
+    !                  <pop>_ccn_<ss>            one population, ambient t and p
+    !----------------------------------------------------------------
+    subroutine matrix_ccn_diag(pfull, t, time_next, is, ie, js, je)
+        real, intent(in) :: pfull(:,:,:), t(:,:,:) !pressure [Pa] and temperature [K]
+        type(time_type), intent(in) :: time_next
+        integer, intent(in) :: is, ie, js, je
+        real, parameter :: mw_h2o = 0.018015  !molar mass of water [kg/mol]
+        real, parameter :: rgas = 8.314       !gas constant [J/mol/K]
+        real, parameter :: rho_h2o = 997.05   !density of water at 298 K [kg/m3]
+        real, parameter :: t_stp = 273.15     !K; the stp pressure is pstd_mks
+        real, dimension(size(pfull,1),size(pfull,2),size(pfull,3)) :: pop_num, pop_dg, pop_kappa, pop_ccn
+        real, dimension(size(pfull,1),size(pfull,2),size(pfull,3)) :: akelvin, to_stp, cn_tot
+        real :: ccn_tot(size(pfull,1),size(pfull,2),size(pfull,3),nccn)
+        logical :: has_particles(size(pfull,1),size(pfull,2),size(pfull,3))
+        real :: lnsigma, ln_s(nccn)
+        integer :: n, m
+        logical :: used, requested
+
+        !nothing to do if no ccn field is in the diag_table
+        requested = (id_cn > 0) .or. (id_cn_stp > 0) .or. any(id_ccn(1:nccn) > 0) .or. any(id_ccn_stp(1:nccn) > 0)
+        do n = 1, npop
+        requested = requested .or. any(matrix_all_pop(n)%id_pop_ccn(1:nccn) > 0)
+        enddo
+        if (.not. requested) return
+
+        ln_s = log(1. + ccn_ss(1:nccn)/100.) !ln of the saturation ratio
+        if (ccn_temp > 0.) then
+            akelvin = 4.*ccn_sigma_w*mw_h2o/(rgas*ccn_temp*rho_h2o)
+        else
+            akelvin = 4.*ccn_sigma_w*mw_h2o/(rgas*t*rho_h2o)
+        endif
+        to_stp = (pstd_mks/pfull)*(t/t_stp) !ambient -> stp concentration
+
+        ccn_tot = 0.
+        cn_tot = 0.
+        do n = 1, npop
+        if ((matrix_all_pop(n)%nb_tracer_pop > 0) .and. (lowercase(trim(matrix_all_pop(n)%name)) .ne. "ext")) then
+            lnsigma = log(matrix_all_pop(n)%sigma)
+            pop_num = matrix_all_tracer(matrix_all_pop(n)%i_n)%value_in_matrix(is:ie,js:je,:) !#/m3
+            pop_kappa = matrix_all_pop(n)%kappa_pop(is:ie,js:je,:)
+            !1e-17 #/m3 and 1e-32 ug/m3 are the floors that set_matrix_value gives an empty grid box
+            where (pop_num > 1.e-17) cn_tot = cn_tot + pop_num
+            pop_dg = matrix_all_pop(n)%dg_dry(is:ie,js:je,:) !m, set by matrix_dry_diameter
+            has_particles = (pop_num > 1.e-17) .and. (matrix_all_pop(n)%mass_dry(is:ie,js:je,:) > 1.e-32)
+            do m = 1, nccn !nccn is the levels of diagnosed ss 
+            where (has_particles)
+                pop_ccn = pop_num*ccn_act_frac(pop_dg, lnsigma, pop_kappa, ln_s(m), akelvin) !#/m3
+            elsewhere
+                pop_ccn = 0.
+            end where
+            ccn_tot(:,:,:,m) = ccn_tot(:,:,:,m) + pop_ccn
+            if (matrix_all_pop(n)%id_pop_ccn(m) > 0) then
+                used = send_data (matrix_all_pop(n)%id_pop_ccn(m), pop_ccn*1.e-6, time_next, &
+                    is_in=is,js_in=js, ks_in = 1) !#/m3 -> #/cm3
+            endif
+            enddo
+        endif
+        enddo
+
+        do m = 1, nccn
+        if (id_ccn(m) > 0) then
+            used = send_data (id_ccn(m), ccn_tot(:,:,:,m)*1.e-6, time_next, &
+                is_in=is,js_in=js, ks_in = 1)
+        endif
+        if (id_ccn_stp(m) > 0) then
+            used = send_data (id_ccn_stp(m), ccn_tot(:,:,:,m)*to_stp*1.e-6, time_next, &
+                is_in=is,js_in=js, ks_in = 1)
+        endif
+        enddo
+        if (id_cn > 0) then
+            used = send_data (id_cn, cn_tot*1.e-6, time_next, &
+                is_in=is,js_in=js, ks_in = 1)
+        endif
+        if (id_cn_stp > 0) then
+            used = send_data (id_cn_stp, cn_tot*to_stp*1.e-6, time_next, &
+                is_in=is,js_in=js, ks_in = 1)
+        endif
+    end subroutine matrix_ccn_diag
+
+    !number fraction of a lognormal mode (geometric mean dry diameter dg [m], ln of the geometric
+    !standard deviation lnsigma) that activates at saturation ratio exp(ln_s): the particles
+    !larger than the kappa-kohler critical dry diameter. akelvin is the kelvin coefficient [m]
+    elemental function ccn_act_frac(dg, lnsigma, kappa, ln_s, akelvin) result(frac)
+        real, intent(in) :: dg, lnsigma, kappa, ln_s, akelvin
+        real :: frac
+        real :: dc !critical dry diameter [m]
+        dc = (4.*akelvin**3/(27.*max(kappa, 1.e-10)*ln_s**2))**(1.0/3)
+        frac = 0.5*erfc(log(dc/dg)/(sqrt(2.)*lnsigma))
+    end function ccn_act_frac
 
     subroutine module_number_solver(ipop, ri_ipop, bi_ipop, kbar0_ij_iipop, is, ie, js, je, dt)
         integer, intent(in) :: ipop, is, ie, js, je
@@ -4842,7 +5056,7 @@ contains
         integer, intent(in) :: is, ie, js, je, nspcs !physical window
         integer, intent(in) :: i_order !index of activated population, e.g. debug, i_order =1
         integer, intent(out) :: i_abs_pop !index of absolute number, e.g. debug, i_abs_pop = i_acc
-        real, intent(inout) :: pop_mspcs(ie-is+1,je-js+1, k_grid_size, 1, nspcs) !mass concentration of each species in the population, [ug/m3]
+        real, intent(out) :: pop_mspcs(ie-is+1,je-js+1, k_grid_size, 1, nspcs) !mass concentration of each species in the population, [ug/m3]
         integer :: pop_index
         pop_index = i_pop(i_order)
         i_abs_pop = pop_index
@@ -4851,16 +5065,23 @@ contains
         if (matrix_all_pop(pop_index)%i_msulf > 0) then
             pop_mspcs(:,:,:, 1, 1) = max(0.0, &
                 matrix_all_tracer(matrix_all_pop(pop_index)%i_msulf)%value_in_matrix(is:ie,js:je,:))
-        elseif (matrix_all_pop(pop_index)%i_mbcar > 0) then
+	endif        
+	if (matrix_all_pop(pop_index)%i_mbcar > 0) then
             pop_mspcs(:,:,:, 1, 2) = max(0.0, &
                 matrix_all_tracer(matrix_all_pop(pop_index)%i_mbcar)%value_in_matrix(is:ie,js:je,:))
-        elseif (matrix_all_pop(pop_index)%i_mocar > 0) then
+	endif
+        
+	if (matrix_all_pop(pop_index)%i_mocar > 0) then
             pop_mspcs(:,:,:, 1, 3) = max(0.0, &
                 matrix_all_tracer(matrix_all_pop(pop_index)%i_mocar)%value_in_matrix(is:ie,js:je,:))
-        elseif (matrix_all_pop(pop_index)%i_mdust > 0) then
+	endif
+        
+	if (matrix_all_pop(pop_index)%i_mdust > 0) then
             pop_mspcs(:,:,:, 1, 4) = max(0.0, &
                 matrix_all_tracer(matrix_all_pop(pop_index)%i_mdust)%value_in_matrix(is:ie,js:je,:))
-        elseif (matrix_all_pop(pop_index)%i_mseas > 0) then
+	endif        
+
+	if (matrix_all_pop(pop_index)%i_mseas > 0) then
             pop_mspcs(:,:,:, 1, 5) = max(0.0, &
                 matrix_all_tracer(matrix_all_pop(pop_index)%i_mseas)%value_in_matrix(is:ie,js:je,:))
         endif
@@ -4888,10 +5109,10 @@ contains
         integer, intent(in) :: is,ie,js,je !note: kd = size(r,3)
         integer, intent(out) :: flag  !index of population, if active and belong to matrix tracer pop
         ! number tracer: return 2, mass_tarcer: return 1, otherwise return -1
-        integer, intent(out), optional :: pop_index
-        real, intent(out), optional :: pop_number(ie-is+1, je-js+1, k_grid_size)
-        real, intent(out), optional :: pop_dg_wet(ie-is+1, je-js+1, k_grid_size)
-        real, intent(out), optional :: pop_dens_wet(ie-is+1, je-js+1, k_grid_size) 
+        integer, intent(out) :: pop_index
+        real, intent(out) :: pop_number(ie-is+1, je-js+1, k_grid_size)
+        real, intent(out) :: pop_dg_wet(ie-is+1, je-js+1, k_grid_size)
+        real, intent(out) :: pop_dens_wet(ie-is+1, je-js+1, k_grid_size) 
         integer, parameter :: flag_n = 2, flag_m = 1
         integer :: kd
         kd = k_grid_size

@@ -197,14 +197,23 @@ contains
         real, optional, intent(inout) :: drop_diag
         real, optional, intent(inout) :: drop_pop(:), drop_pop_mass(:), drop_pop_diag(:), drop_pop_mass_diag(:)
         real, optional, intent(in)    :: matrix_num(:), matrix_dg_dry(:), matrix_sigma(:), matrix_mspcs(:,:)
+        real:: miy_mass, diag_mass, drop_diag_2!for debugging use
+        integer :: yim_dim, pop_dim, i !dimension
+	integer :: ier_diag
+        character(len=256) :: ermesg_diag
 
-        ier = 0.
+	! Initialize all error outputs on every invocation.
+	ier = 0
+	ermesg = ''
+	ier_diag = 0
+	ermesg_diag = ''
+
         drop = 0.
-        !drop_diag = 0.
-        !drop_pop = 0.
-        !drop_pop_mass = 0.
-        !drop_pop_diag = 0.
-        !drop_pop_mass_diag = 0.
+	if (present(drop_diag))           drop_diag = 0.
+	if (present(drop_pop))            drop_pop = 0.
+	if (present(drop_pop_mass))       drop_pop_mass = 0.
+	if (present(drop_pop_diag))       drop_pop_diag = 0.
+	if (present(drop_pop_mass_diag))  drop_pop_mass_diag = 0.        
 
         if (I_ACT_TYPE .eq. 1) then !'yim'
             call aer_ccn_act_yim(T1, P1, Updraft1, TotalMass, tym, Drop, ier, ermesg)
@@ -218,22 +227,59 @@ contains
                 ier = 1
                 ermesg = 'aer_ccn_act_k: matrix activation is called, but not enought matrix parameters'
             endif
+	else
+	    ier = 1
+    	    ermesg = 'aer_ccn_act_k: invalid I_ACT_TYPE'
         endif
+
+	! Preserve the primary error and do not execute the diagnostic scheme.
+	if (ier /= 0) return
+
         if (I_DOUBLE_CALL .eq. 1) then
-            call aer_ccn_act_yim(T1, P1, Updraft1, TotalMass, tym, drop_diag, ier, ermesg)
+            if (present(drop_diag)) then
+            	call aer_ccn_act_yim(T1, P1, Updraft1, TotalMass, tym, drop_diag, ier_diag, ermesg_diag)
+	    else
+		ier_diag = 1
+        	ermesg_diag = 'Yim double call requested but drop_diag is absent'
+	    endif
         elseif (I_DOUBLE_CALL .eq. 2) then
             if (present(tpop) .and. present(tspcs) .and. present(drop_diag)  .and. present(drop_pop_diag) .and. &
                 present(drop_pop_mass_diag) .and. present(matrix_num) &
                 .and. present(matrix_dg_dry) .and. present(matrix_mspcs) .and. present(matrix_sigma)) then
                 call aer_ccn_act_matrix(npop, nspcs, matrix_num, matrix_mspcs, matrix_dg_dry, matrix_sigma, &
-                    T1, P1, Updraft1, drop_diag, drop_pop_diag, drop_pop_mass_diag, ier, ermesg) !drop and drop_pop: #/m3; drop_pop_mass: ug/m3
+                    T1, P1, Updraft1, drop_diag, drop_pop_diag, drop_pop_mass_diag, ier_diag, ermesg_diag) !drop and drop_pop: #/m3; drop_pop_mass: ug/m3
             else
-                ier = 1
-                ermesg = 'aer_ccn_act_k: matrix double activation is called, but not enought matrix parameters'
+                ier_diag = 1
+                ermesg_diag = 'aer_ccn_act_k: matrix double activation is called, but not enought matrix parameters'
             endif
-
+	elseif (I_DOUBLE_CALL /= -1) then
+	    ier_diag = 1
+	    ermesg_diag = 'invalid I_DOUBLE_CALL'
         endif
 
+	!=======================================================================
+	! Promote a diagnostic error to the subroutine outputs
+	!=======================================================================
+
+	if (ier_diag /= 0) then
+    		ier = ier_diag
+    		ermesg = 'aer_ccn_act_k diagnostic: ' // trim(ermesg_diag)
+    		return
+	endif
+       
+       miy_mass = 0.
+       diag_mass = 0.
+       drop_diag_2 = 0.
+       yim_dim = tym
+       pop_dim = size(drop_pop_diag)
+       do i = 1, yim_dim
+          miy_mass = miy_mass + TotalMass(i)
+       enddo
+       do i = 1, pop_dim
+          diag_mass = diag_mass + matrix_mspcs(i,1) + matrix_mspcs(i,2) + matrix_mspcs(i,3) + matrix_mspcs(i,4) + matrix_mspcs(i,5) 
+          drop_diag_2 = drop_diag_2 + drop_pop_diag(i) 
+       enddo
+       !write(*,*) "ccn debug: miy_mass,diag_mass,drop,drop_diag", miy_mass, diag_mass, drop, drop_diag, drop_diag_2
     end subroutine aer_ccn_act_k
 
     subroutine aer_ccn_act_matrix(npop, nspcs, matrix_num, matrix_mspcs, matrix_dg_dry, matrix_sigma, &
@@ -245,9 +291,11 @@ contains
         real :: matrix_dg_dry_flt(npop), matrix_num_flt(npop), matrix_mspcs_flt(npop,nspcs)!make sure not dividing zero of dg_dry
         integer, intent(out) :: ier
         character(len=*), intent(out) :: ermesg
+        real :: tot_so4_mass, updr, cap_scale
         integer :: i
 
         ier = 0 
+        tot_so4_mass = 0.
 
         if ( .not. module_is_initialized) then
             ier = 1
@@ -260,17 +308,46 @@ contains
         matrix_dg_dry_flt = max(matrix_dg_dry, 1e-30)
         matrix_num_flt = max(matrix_num, 1e-30)
         matrix_mspcs_flt = max(matrix_mspcs, 1e-30)
-        if (Updraft1 < 0) then
+        !add yim's constrain on updraft      ---*XL
+        if (Updraft1 < lowup2) then ! ------*XL
             drop_pop = 0.
             drop = 0.
             drop_pop_mass = 0.
         else
-            call getactfrac(npop, matrix_num_flt, matrix_mspcs_flt, matrix_dg_dry_flt*1.0e6/2, matrix_sigma, T1, P1, Updraft1, drop_pop, drop_pop_mass)
+            !add yim's constrain on updraft --*XL
+            updr=max(min(Updraft1,highup-eps),lowup2) !add constrain of yim's updraft, lowup2 = 0.01,highup is 10 --*XL   
+            !call getactfrac(npop, matrix_num_flt, matrix_mspcs_flt, matrix_dg_dry_flt*1.0e6/2, matrix_sigma, T1, P1, Updraft1, drop_pop, drop_pop_mass)
+            !matrix_mspcs_flt unit is ug/m^3
+            tot_so4_mass = 0
+            do i = 1, npop
+               tot_so4_mass = tot_so4_mass + matrix_mspcs_flt(i,1)
+            enddo
+            if (tot_so4_mass < 0.01) then ! 0.01 ug/m3 ---*XL
+               drop_pop = 0.
+               drop = 0.
+               drop_pop_mass = 0.
+            elseif (tot_so4_mass > 100) then ! 100 ug/m3 ---*XL
+                   do i = 1, npop
+                        matrix_mspcs_flt(i,:) = matrix_mspcs_flt(i,:)/tot_so4_mass*100 !scale all mass species so that the maximum so4 mass is 100 ug/m3
+                        matrix_num_flt(i)     = matrix_num_flt(i)/tot_so4_mass*100
+                   enddo 
+                   call getactfrac(npop, matrix_num_flt, matrix_mspcs_flt, matrix_dg_dry_flt*1.0e6/2, matrix_sigma, T1, P1,  updr, drop_pop, drop_pop_mass) ! --*XL
+            else       
+                   call getactfrac(npop, matrix_num_flt, matrix_mspcs_flt, matrix_dg_dry_flt*1.0e6/2, matrix_sigma, T1, P1,  updr, drop_pop, drop_pop_mass) ! --*XL 
+            endif
             drop_pop = drop_pop *1.0e-6 !do unit conversion from matrix #/m3 to gfdl #/cm3
             Drop = 0.
             do i = 1, npop
             Drop = Drop + drop_pop(i)
             enddo
+            !add constrain as yim's maximum, --*XL
+            !yim's maximum is ~8000/cc, --*XL
+	    if (Drop > 8000.0) then
+    		cap_scale = 8000.0 / Drop
+    		drop_pop      = drop_pop      * cap_scale
+    		drop_pop_mass = drop_pop_mass * cap_scale
+    		Drop          = 8000.0
+	    endif
         endif
 
     end subroutine aer_ccn_act_matrix

@@ -321,7 +321,8 @@ MODULE UW_CONV_MOD
              id_cqa_uws, id_cql_uws, id_cqi_uws, id_cqn_uws,                           &
              id_cqn_uws_matrix, id_cqn_uws_diag_matrix, id_cqn_uws_debug_matrix, & !xl, XL
              id_cqn_uwc_matrix, id_cqn_uwc_diag_matrix, id_cqn_uwc_debug_matrix, & !XL xl
-             id_single_act, id_single_act_debug, id_single_act_diag, & !XL
+             id_single_act_s, id_single_act_debug_s, id_single_act_diag_s, & !XL
+             id_single_act_d, id_single_act_debug_d, id_single_act_diag_d, &
        id_cin_uwc, id_cbmf_uwc, id_tke_uwc, id_plcl_uwc, id_zlcl_uwc, id_zinv_uwc,  &
        id_cush_uws,  id_plfc_uwc, id_enth_uwc,  &
        id_qldt_uwc, id_qidt_uwc, id_qadt_uwc, id_qndt_uwc, id_qtdt_uwc, id_cmf_uwc, &
@@ -606,12 +607,20 @@ contains
          'Updraft liquid drop number from shallow plume', '/kg', missing_value=mv) !XL xl
     id_cqn_uws_debug_matrix = register_diag_field (matrix_mod_name, 'cqn_uws_debug', axes(half), Time, &
          'Updraft liquid drop number from shallow plume', '/kg', missing_value=mv) !XL xl
-    id_single_act = register_diag_field (matrix_mod_name, 'single_act', axes(half), Time, &
-            'activated droplet number from yim code with totalmass', '/kg', missing_value=mv)
-    id_single_act_debug = register_diag_field (matrix_mod_name, 'single_act_debug', axes(half), Time, &
-            'activated droplet number from yim code with 1 species mass', '/kg', missing_value=mv)
-    id_single_act_diag = register_diag_field (matrix_mod_name, 'single_act_diag', axes(half), Time, &
-            'activated droplet number from matrix code with 1 species mass', '/kg', missing_value=mv)
+   
+     id_single_act_s = register_diag_field (matrix_mod_name, 'single_act_s', axes(half), Time, &
+            'CCN number concen from shallow plume', '/kg', missing_value=mv)
+    id_single_act_debug_s = register_diag_field (matrix_mod_name, 'single_act_debug_s', axes(half), Time, &
+            'CCN_debug number concen from shallow plume', '/kg', missing_value=mv)
+    id_single_act_diag_s = register_diag_field (matrix_mod_name, 'single_act_diag_s', axes(half), Time, &
+            'CCN_diag number concen from shallow plume', '/kg', missing_value=mv)
+
+    id_single_act_d = register_diag_field (matrix_mod_name, 'single_act_d', axes(half), Time, &
+            'CCN number concen from deep plume', '/kg', missing_value=mv)
+    id_single_act_debug_d = register_diag_field (matrix_mod_name, 'single_act_debug_d', axes(half), Time, &
+            'CCN_debug number concen from deep plume', '/kg', missing_value=mv)
+    id_single_act_diag_d = register_diag_field (matrix_mod_name, 'single_act_diag_d', axes(half), Time, &
+            'CCN_diag number concen from deep plume', '/kg', missing_value=mv)
    !---- cmip diagnostics ----
     id_cltc_uwc = register_cmip_diag_field_2d (mod_name, 'cltc_uw', Time,  &
                                 'Convective Cloud Cover Percentage', '%',  &
@@ -1271,7 +1280,7 @@ contains
     real, dimension(size(tb,1),size(tb,2),size(tb,3)) :: qldet_d, qidet_d, qadet_d, qndet_d, dbuodp_s, dbuodp_d
 
     real, dimension(size(tb,1),size(tb,2),size(tb,3)+1) :: cfq_s, cqa_s, cql_s, cqi_s, cqn_s, wuo_s, cmf_s, cqn_s_diag, cqn_s_debug
-    real, dimension(size(tb,1),size(tb,2),size(tb,3)+1) :: single_act, single_act_debug, single_act_diag !XL
+    real, dimension(size(tb,1),size(tb,2),size(tb,3)+1) :: single_act_s, single_act_debug_s, single_act_diag_s, single_act_d, single_act_debug_d, single_act_diag_d !XL
     real, dimension(size(tb,1),size(tb,2),size(tb,3)+1) :: cfq_d, cqa_d, cql_d, cqi_d, cqn_d, wuo_d, cmf_d, cqn_d_diag, cqn_d_debug
     real, dimension(size(tb,3)+1)                       :: cqa, cql, cqi, cqn, cqn_debug, cqn_diag
 
@@ -1311,7 +1320,7 @@ contains
     integer :: seedperm = 0
  !========Option for deep convection=======================================
 
-    real, dimension(size(tb,3)) :: qntmp
+    real, dimension(size(tb,3)) :: qntmp      !, qntmp_diag !qntmp_diag for double call, xl
     real, dimension(size(tb,1),size(tb,2),size(tb,3)) :: am1, am2, am3, am4, am5, am_tmp
     real, dimension(size(tb,1),size(tb,2),size(tb,3)) :: amx1, amx2, amx3, amx4, amx5, amx_tmp
 
@@ -1536,7 +1545,8 @@ contains
 
     cqa  =0.; cql  =0.; cqi  =0.; cqn  =0.;
     cqa_s=0.; cql_s=0.; cqi_s=0.; cqn_s=0.; cqn_s_debug = 0.; cqn_s_diag = 0.;
-    single_act = 0.; single_act_debug = 0.; single_act_diag = 0.; !XL
+    single_act_s = 0.; single_act_debug_s = 0.; single_act_diag_s = 0.; !XL
+    single_act_d = 0.; single_act_debug_d = 0.; single_act_diag_d = 0.; !XL
     hlflx=0.; qtflx=0.; nqtflx=0.; pflx=0.;
     am1=0.; am2=0.; am3=0.; am4=0.; am5=0.;
     amx1=0.; amx2=0.; amx3=0.; amx4=0.; amx5=0.;
@@ -1685,7 +1695,7 @@ contains
         am3(:,:,:)=am3(:,:,:)+am5(:,:,:)
         amx3(:,:,:)=amx3(:,:,:)+amx5(:,:,:)
       end if
-    else ! use_online_aerosol
+    else ! not use_online_aerosol
       do k=1,kmax
         do j = 1, jmax
           do i=1, imax
@@ -1770,6 +1780,7 @@ contains
              qntmp(:)=qtr(i,j,:,nqn)
           else
              qntmp(:)=0.
+             !qntmp_diag(:)=0.
           end if
           ksrc=1
           tdt_dif(i,j,:)=tdt_tot(i,j,:)-tdt_rad(i,j,:);
@@ -1779,6 +1790,7 @@ contains
           qv(i,j,:), qtr(i,j,:,nql), qtr(i,j,:,nqi), qtr(i,j,:,nqa), qntmp,        &
           am1(i,j,:),  am2(i,j,:),  am3(i,j,:),  am4(i,j,:),                       &
           amx1(i,j,:), amx2(i,j,:), amx3(i,j,:), amx4(i,j,:),                      &
+          !qntmp_diag,                                                              & !xl, double call, qn_diag
           asol%matrix_N(i,j,:,:),   asol%matrix_Dg_dry(i,j,:,:),                   & !matrix input
           asol%matrix_kappa(i,j, :,:), &
           asol%matrix_MSPCS(i,j,:,:,:), asol%matrix_sigma(:),                      & !matrix input
@@ -2032,9 +2044,9 @@ contains
              cqn_s_debug (i,j,nk) = cp%qnu_debug(k) !XL xl
              cqn_s_diag (i,j,nk) = cp%qnu_diag(k) !XL xl
              !XL
-             single_act(i,j,nk) = cp%single_act(k)
-             single_act_debug(i,j,nk) = cp%single_act_debug(k)
-             single_act_diag(i,j,nk) = cp%single_act_diag(k)
+             single_act_s(i,j,nk) = cp%single_act(k)
+             single_act_debug_s(i,j,nk) = cp%single_act_debug(k)
+             single_act_diag_s(i,j,nk) = cp%single_act_diag(k)
 
              cldqa (i,j,nk) = cqa_s (i,j,nk)
              cldql (i,j,nk) = cql_s (i,j,nk)
@@ -2207,6 +2219,12 @@ contains
                 cqn_d   (i,j,nk) = cp1%qnu(k)
                 cqn_d_diag   (i,j,nk) = cp1%qnu_diag(k) !XL, xl
                 cqn_d_debug   (i,j,nk) = cp1%qnu_debug(k) !XL, xl
+
+
+                single_act_d(i,j,nk) = cp1%single_act(k)
+                single_act_debug_d(i,j,nk) = cp1%single_act_debug(k)
+                single_act_diag_d(i,j,nk) = cp1%single_act_diag(k)
+
 
                 if (include_emf_d) then
                    cmf_d (i,j,nk) = cp1%umf(k) + cp1%emf(k)
@@ -2652,9 +2670,9 @@ contains
     used = send_data( id_cqn_uws_debug_matrix,    cqn_s_debug,        Time, is, js, 1) !XL, xl
     used = send_data( id_cqn_uws_diag_matrix,     cqn_s_diag,        Time, is, js, 1) !XL, xl
    !XL
-    used = send_data( id_single_act,    single_act,        Time, is, js, 1) !XL, xl
-    used = send_data( id_single_act_debug,    single_act_debug,        Time, is, js, 1)
-    used = send_data( id_single_act_diag,     single_act_diag,        Time, is, js, 1) 
+    used = send_data( id_single_act_s,    single_act_s,        Time, is, js, 1) !XL, xl
+    used = send_data( id_single_act_debug_s,    single_act_debug_s,        Time, is, js, 1)
+    used = send_data( id_single_act_diag_s,     single_act_diag_s,        Time, is, js, 1) 
 
     used = send_data( id_pcb_uws,    pcb_s*0.01,   Time, is, js)
     used = send_data( id_pct_uws,    pct_s*0.01,   Time, is, js)
@@ -2932,6 +2950,9 @@ contains
        used=send_data( id_cqn_uwd_matrix,   cqn_d,          Time, is, js, 1) !XL, xl
        used=send_data( id_cqn_uwd_diag_matrix,    cqn_d_diag,          Time, is, js, 1) !XL, xl
        used=send_data( id_cqn_uwd_debug_matrix,   cqn_d_debug,          Time, is, js, 1) !XL, xl
+       used = send_data( id_single_act_d,    single_act_d,        Time, is, js, 1) !XL, xl
+       used = send_data( id_single_act_debug_d,    single_act_debug_d,        Time, is, js, 1)
+       used = send_data( id_single_act_diag_d,     single_act_diag_d,        Time, is, js, 1)
        used=send_data( id_feq_uwd,   feq_d,          Time, is, js )
        used=send_data( id_pcb_uwd,   pcb_d*0.01,     Time, is, js)
        used=send_data( id_pct_uwd,   pct_d*0.01,     Time, is, js)
