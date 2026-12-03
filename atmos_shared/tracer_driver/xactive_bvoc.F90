@@ -1149,6 +1149,14 @@ subroutine xactive_bvoc_init(domain, lonb, latb, Time, axes, xactive_trname, xac
    allocate(id_G_HT(nxactive))
    allocate(id_G_HW(nxactive))
    allocate(id_G_LT(nxactive))   
+   ! wjjeon 2026-09-10: initialize all diag ids to -1 (= not registered).
+   ! Ids registered only under do_GAMMA_* flags were left undefined when the
+   ! flag is off,
+   ! so a garbage id > 0 caused writes into unallocated diag arrays (SIGSEGV
+   ! near line 2392).
+   id_EMIS(:) = -1 ; id_G_TEMP(:) = -1 ; id_G_PAR(:) = -1 ; id_G_AGE(:) = -1  ! wjj: added
+   id_G_LAI(:) = -1 ; id_G_BDLAI(:) = -1 ; id_G_CO2(:) = -1 ; id_G_AQ(:) = -1 ! wjj: added
+   id_G_SM(:) = -1 ; id_G_HT(:) = -1 ; id_G_HW(:) = -1 ; id_G_LT(:) = -1      ! wjj: added
    
    DO xknt = 1,nxactive
 
